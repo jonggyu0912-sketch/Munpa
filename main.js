@@ -44,7 +44,8 @@ import {
   getCharacterAge,
   queryCompendium,
   getCompendiumFilterOptions,
-  getCharacterHistory
+  getCharacterHistory,
+  getSectHistory
 } from "./state.js";
 import {
   setApiKey,
@@ -62,7 +63,6 @@ import {
 const SEASONS = ["", "봄", "여름", "가을", "겨울"];
 const TIER_NAMES = ["초막", "지방문관", "일대명문", "대문파", "천하명문"];
 
-// worldSim.js의 1,000년 대연대기 위상 기준과 동기화
 const TIER_REQUIREMENTS = {
   1: { score: 90,  rep: 45,  members: 4, longevity: 0,  fastLongevity: 0,  reqRank: 2 },
   2: { score: 260, rep: 190, members: 5, longevity: 20, fastLongevity: 7,  reqRank: 2 },
@@ -84,16 +84,17 @@ const ui = {
   },
   chronicleMinImp: 1,
   lastEconomy: null,
-  activeMatchModal: null
+  activeMatchModal: null,
+  currentDetail: null,
+  detailStack: []
 };
 
-// 초기 로드 및 상태 보장
 const initialLoad = loadState({ fallbackToInitial: true });
 let state = initialLoad.state;
 ensureCrisisState(state);
 
 // =========================================================
-// 유틸리티 및 문파 위상 진행도 계산
+// 유틸리티 · 클릭 링크 헬퍼
 // =========================================================
 function esc(val) {
   return String(val ?? "")
@@ -128,6 +129,35 @@ function getPlayerSect() {
 function getActiveSupremeSect() {
   const sup = state.world?.supremeSect;
   return sup && sup.active ? sup : null;
+}
+
+function charLink(charId, labelOverride = null, extraClass = "") {
+  const c = state.characters?.[charId];
+  const label = labelOverride || (c ? fullName(c) : "미상");
+  if (!c) return esc(label);
+  return `<button type="button" class="link-btn ${extraClass}" data-action="open-char-detail" data-char-id="${esc(charId)}">${esc(label)}</button>`;
+}
+
+function sectLink(sectId, labelOverride = null, extraClass = "") {
+  const s = state.sects?.[sectId];
+  const label = labelOverride || (s ? s.name : "무소속");
+  if (!s) return esc(label);
+  return `<button type="button" class="link-btn ${extraClass}" data-action="open-sect-detail" data-sect-id="${esc(sectId)}">${esc(label)}</button>`;
+}
+
+function artLink(artId, labelOverride = null, extraClass = "") {
+  const a = state.martialArts?.[artId];
+  const label = labelOverride || (a ? a.name : "없음");
+  if (!a) return esc(label);
+  return `<button type="button" class="link-btn ${extraClass}" data-action="open-art-detail" data-art-id="${esc(artId)}">${esc(label)}</button>`;
+}
+
+function getPrimaryArtObj(char) {
+  const entries = Object.entries(char?.learnedArts || {})
+    .filter(([artId]) => Boolean(state.martialArts?.[artId]))
+    .sort((a, b) => Number(b[1]?.equipped) - Number(a[1]?.equipped) || (b[1]?.mastery || 0) - (a[1]?.mastery || 0));
+  if (entries.length === 0) return null;
+  return state.martialArts[entries[0][0]];
 }
 
 function getTalentBadgeHtml(char) {
@@ -297,7 +327,6 @@ async function advanceSeasons(count = 1) {
     showNotice(`강호력 ${state.meta.worldYear}년 ${SEASONS[state.meta.season] || ""}까지 ${turnsRun}분기를 진행했습니다.`);
   }
 
-  // 장기간 진행 시 API 호출 과부하를 막기 위해 최근 대사건 최대 6건만 배치 서사화
   const majorEvents = collectedEvents.filter((e) => e.importance >= 3).slice(-6);
   if (majorEvents.length > 0 && getApiKey()) {
     showNotice(`대사건 ${majorEvents.length}건을 사관(AI)이 연대기 문체로 기록 중입니다...`);
@@ -367,16 +396,11 @@ function renderSupremeSectBanner() {
   const sup = getActiveSupremeSect();
   if (!sup) return "";
 
-  const master = state.characters?.[sup.masterId];
   const isPlayer = sup.sectId === state.meta.playerSectId;
   const statusText =
     sup.expiresYear !== null
       ? `대종사 타계 후 여광 유지 중 (강호력 ${sup.expiresYear}년까지)`
       : "자연경 대종사 현역 생존 중 (추대 유지)";
-
-  const masterHtml = master
-    ? `<button type="button" class="link-btn" data-action="open-char-detail" data-char-id="${esc(master.id)}">${esc(sup.masterName)}</button>`
-    : `<strong>${esc(sup.masterName)}</strong>`;
 
   return `
     <section class="panel supreme-panel">
@@ -384,13 +408,13 @@ function renderSupremeSectBanner() {
         <div>
           <h2 class="panel-title">
             <span class="badge badge-supreme" style="margin-right:6px;">천하제일문파</span>
-            ${esc(sup.sectName)}${isPlayer ? " (본 문파)" : ""}
+            ${sectLink(sup.sectId, sup.sectName, "link-btn-accent")}${isPlayer ? " (본 문파)" : ""}
           </h2>
         </div>
         <span class="small muted">추대 강호력 ${sup.acclaimedYear}년</span>
       </div>
       <div class="small">
-        700년 만의 자연경 대종사 ${masterHtml}을(를) 배출해 천하의 종주로 추대되었습니다.
+        700년 만의 자연경 대종사 ${charLink(sup.masterId, sup.masterName)}을(를) 배출해 천하의 종주로 추대되었습니다.
         <span class="muted">(${esc(statusText)})</span>
       </div>
     </section>
@@ -398,7 +422,7 @@ function renderSupremeSectBanner() {
 }
 
 // =========================================================
-// 탭 1: 문파 현황 (천하제일문파 · 위기 · 비무대회 · 위상 심사 · 시설 · 영입)
+// 탭 1: 문파 현황
 // =========================================================
 function renderSectTierPanel(sect) {
   const prog = getSectTierProgress(sect);
@@ -414,9 +438,9 @@ function renderSectTierPanel(sect) {
   if (isPlayerSupreme) {
     statusBadge = `<span class="badge badge-supreme">천하제일문파 추대 보호 중</span>`;
   } else if (prog.hasActiveGenius) {
-    const names = prog.activeGeniuses.map((g) => esc(fullName(g))).join(", ");
+    const namesHtml = prog.activeGeniuses.map((g) => charLink(g.id, fullName(g), "link-btn-accent")).join(", ");
     statusBadge = `<span class="badge badge-genius">쾌속 승급 활성 · 불세출의 천재 보유</span>`;
-    fastTrackNote = `<div class="small" style="color:#f6e2b3;margin-top:4px;">문하의 천재(${names})가 위상을 견인 중입니다. 존속 기한 대폭 단축, 연 최대 2단계 도약, 절학·공적 특혜가 적용됩니다.</div>`;
+    fastTrackNote = `<div class="small" style="color:#f6e2b3;margin-top:4px;">문하의 천재(${namesHtml})가 위상을 견인 중입니다. 존속 기한 대폭 단축, 연 최대 2단계 도약, 절학·공적 특혜가 적용됩니다.</div>`;
   } else if (prog.fastTrack) {
     statusBadge = `<span class="badge badge-accent">쾌속 승급 유지 중 (강호력 ${prog.fastTrackUntil}년까지)</span>`;
     fastTrackNote = `<div class="small" style="color:var(--accent);margin-top:4px;">천재의 여광이 남아 있어 존속 기한 단축 및 절학 특혜가 유지됩니다.</div>`;
@@ -492,8 +516,8 @@ function renderOverviewTab(sect) {
   let eventBannerHtml = renderSupremeSectBanner();
 
   if (crisis) {
-    const enemyText = crisis.topEnemies
-      .map((e) => `${esc(e.name)}(${esc(e.realmName)} · 무력 ${fmt(e.power)})`)
+    const enemyHtml = crisis.topEnemies
+      .map((e) => `${charLink(e.id, e.name)}(${esc(e.realmName)} · 무력 ${fmt(e.power)})`)
       .join(", ");
 
     eventBannerHtml += `
@@ -504,7 +528,9 @@ function renderOverviewTab(sect) {
         </div>
         <p class="small" style="margin:0 0 6px;">${esc(crisis.stageDesc)}</p>
         <div class="progress-track"><div class="progress-fill" style="width:${crisis.threat}%;"></div></div>
-        <div class="small muted">적대 주력: ${enemyText || "확인 불가"} | 본 문파 기여도: ${fmt(crisis.playerContribution)}</div>
+        <div class="small muted">
+          적대 세력: ${sectLink(crisis.antagonistSectId, crisis.antagonistName)} | 주력: ${enemyHtml || "확인 불가"} | 기여도: ${fmt(crisis.playerContribution)}
+        </div>
         <div class="controls-inline">
           <button class="btn-primary btn-sm" data-action="crisis-action" data-type="dispatch" ${crisis.actedThisTurn ? "disabled" : ""}>
             ${crisis.stage === 3 ? "정예 3인 최종 결전 파견" : "대표 고수 선봉 토벌"}
@@ -532,7 +558,7 @@ function renderOverviewTab(sect) {
       <section class="panel tourney-panel">
         <div class="panel-head">
           <h2 class="panel-title">${esc(pendingTourney.title)} 개최 공고</h2>
-          <span class="badge badge-accent">주최: ${esc(pendingTourney.hostSectName)}</span>
+          <span class="badge badge-accent">주최: ${sectLink(pendingTourney.hostSectId, pendingTourney.hostSectName, "link-btn-accent")}</span>
         </div>
         <p class="small muted" style="margin:0 0 8px;">우승 시 천하제일인 별호, 천하 공적 +1, 명성 90, 은자 450냥, 영약 3개를 획득합니다.</p>
         <div class="controls-inline">
@@ -576,12 +602,16 @@ function renderOverviewTab(sect) {
           const genius = isCenturyGenius(c);
           const recOffer = (genius ? 240 : 80) + c.realm.rankIndex * 70;
           const preview = calculateRecruitChance(state, c.id, { silverOffer: recOffer });
-          const artCount = Object.keys(c.learnedArts || {}).length;
+          const artLinks = Object.keys(c.learnedArts || {})
+            .filter((id) => Boolean(state.martialArts?.[id]))
+            .map((id) => artLink(id, null, "link-btn-sub"))
+            .join(", ");
+
           return `
             <div class="item-card ${genius ? "genius-card" : ""}">
               <div class="row">
                 <div>
-                  <button type="button" class="link-btn" data-action="open-char-detail" data-char-id="${esc(c.id)}">${esc(fullName(c))}</button>
+                  ${charLink(c.id)}
                   ${getTalentBadgeHtml(c)}
                   <span class="badge">${esc(REALM_NAMES[c.realm.rankIndex])}</span>
                   <span class="small muted">${getCharacterAge(state, c)}세 · ${esc(c.origin)}</span>
@@ -591,7 +621,7 @@ function renderOverviewTab(sect) {
                 </button>
               </div>
               <div class="small muted" style="margin-top:4px;">
-                근골 ${c.stats.physique} · 오성 ${c.stats.insight} · 심성 ${c.stats.mind} · 야망 ${c.ambition}${artCount ? ` · 독자 비급 ${artCount}종` : ""}
+                근골 ${c.stats.physique} · 오성 ${c.stats.insight} · 심성 ${c.stats.mind} · 야망 ${c.ambition}${artLinks ? ` | 비급: ${artLinks}` : ""}
               </div>
             </div>
           `;
@@ -614,7 +644,7 @@ function renderOverviewTab(sect) {
       <section class="panel">
         <div class="panel-head">
           <h2 class="panel-title">재야 인재 초빙</h2>
-          <span class="small muted">재야 천재는 24세 이후 미영입 시 직접 개파</span>
+          <span class="small muted">이름·비급 클릭 시 상세 정보 확인</span>
         </div>
         <div class="item-list">${recruitHtml}</div>
       </section>
@@ -623,7 +653,7 @@ function renderOverviewTab(sect) {
 }
 
 // =========================================================
-// 탭 2: 제자 · 무공 (돌파 제한 · 9:1 위상 경고 · 유산 · 비급 진화)
+// 탭 2: 제자 · 무공
 // =========================================================
 function renderDisciplesTab(sect) {
   const members = Object.values(state.characters || {})
@@ -648,9 +678,9 @@ function renderDisciplesTab(sect) {
       const focus = ui.discipleFocus[c.id] || "balanced";
       const elixirs = ui.breakthroughElixirs[c.id] ?? 0;
       const bt = calculateBreakthroughChance(state, c, { elixirsUsed: elixirs });
-      const learnedEntries = Object.entries(c.learnedArts || {})
+      const learnedHtml = Object.entries(c.learnedArts || {})
         .filter(([id]) => Boolean(state.martialArts[id]))
-        .map(([id, info]) => `${esc(state.martialArts[id].name)}(${info.mastery}%)`)
+        .map(([id, info]) => `${artLink(id, null, "link-btn-sub")}(${info.mastery}%)`)
         .join(", ");
 
       const unlearnedArts = ownedArts.filter((a) => !c.learnedArts?.[a.id]);
@@ -695,7 +725,7 @@ function renderDisciplesTab(sect) {
         <div class="item-card ${genius ? "genius-card" : ""}">
           <div class="row">
             <div>
-              <button type="button" class="link-btn" data-action="open-char-detail" data-char-id="${esc(c.id)}">${esc(fullName(c))}</button>
+              ${charLink(c.id)}
               ${getTalentBadgeHtml(c)}
               ${c.title ? `<span class="badge badge-accent">${esc(c.title)}</span>` : ""}
               <span class="badge">${esc(c.role)}</span>
@@ -706,7 +736,7 @@ function renderDisciplesTab(sect) {
           </div>
 
           <div class="small muted" style="margin-top:4px;">
-            HP ${c.stats.hp}/${c.stats.maxHp} | 근골 ${c.stats.physique} · 오성 ${c.stats.insight} · 심성 ${c.stats.mind} | 주력: ${learnedEntries || "없음"}
+            HP ${c.stats.hp}/${c.stats.maxHp} | 근골 ${c.stats.physique} · 오성 ${c.stats.insight} · 심성 ${c.stats.mind} | 주력: ${learnedHtml || "없음"}
           </div>
 
           <div class="controls-inline">
@@ -757,7 +787,7 @@ function renderDisciplesTab(sect) {
 
   const artCards = ownedArts
     .map((a) => {
-      const parentName = a.evolution?.parentArtId ? state.martialArts[a.evolution.parentArtId]?.name : null;
+      const parentId = a.evolution?.parentArtId;
       const moves = (a.lore?.moves || []).join(" · ");
       const counters = (a.combat?.counterTags || []).join(", ");
       const weaks = (a.combat?.weakTags || []).join(", ");
@@ -765,7 +795,7 @@ function renderDisciplesTab(sect) {
         <div class="item-card">
           <div class="row">
             <div>
-              <strong>${esc(a.name)}</strong>
+              ${artLink(a.id)}
               <span class="badge badge-accent">${esc(REALM_NAMES[a.rankIndex])}</span>
               <span class="badge">${esc(a.category)} · ${a.evolution?.generation || 1}세대</span>
             </div>
@@ -774,7 +804,7 @@ function renderDisciplesTab(sect) {
           <div class="small" style="margin-top:4px;">${esc(a.lore?.summary || "")}</div>
           <div class="small muted" style="margin-top:3px;">
             초식: ${esc(moves || "미상")}
-            ${parentName ? ` | 원류: ${esc(parentName)}` : ""}
+            ${parentId && state.martialArts[parentId] ? ` | 원류: ${artLink(parentId, null, "link-btn-sub")}` : ""}
             ${counters ? ` | 유리: ${esc(counters)}` : ""}
             ${weaks ? ` | 불리: ${esc(weaks)}` : ""}
           </div>
@@ -808,7 +838,7 @@ function renderDisciplesTab(sect) {
       <section class="panel">
         <div class="panel-head">
           <h2 class="panel-title">장경각 소장 비급 (${ownedArts.length}종)</h2>
-          <span class="small muted">개량 시 원본 보존</span>
+          <span class="small muted">비급명 클릭 시 계보·습득자 상세 확인</span>
         </div>
         <div class="item-list">${artCards}</div>
       </section>
@@ -843,7 +873,7 @@ function renderDisciplesTab(sect) {
 }
 
 // =========================================================
-// 탭 3: 강호 · 인물록 (강호여지도 · 천하제일문파/호칭 · 세력표 · 인물록)
+// 탭 3: 강호 · 인물록
 // =========================================================
 function buildCompendiumRowsHtml(compendium) {
   if (!compendium.length) {
@@ -863,18 +893,20 @@ function buildCompendiumRowsHtml(compendium) {
         .filter(Boolean)
         .join(" ");
 
+      const primaryArt = getPrimaryArtObj(item.raw);
+
       return `
         <tr>
           <td>
-            <button type="button" class="link-btn" data-action="open-char-detail" data-char-id="${esc(item.id)}">${esc(item.fullName)}</button>
+            ${charLink(item.id, item.fullName)}
             ${item.title ? `<span class="small muted">[${esc(item.title)}]</span>` : ""}
             ${tags}
           </td>
-          <td>${esc(item.sectName)}</td>
+          <td>${item.sectId ? sectLink(item.sectId, item.sectName, "link-btn-sub") : esc(item.sectName)}</td>
           <td>${esc(item.role)}</td>
           <td>${esc(item.realmName)}</td>
           <td>${item.age}세</td>
-          <td>${esc(item.primaryArtName)}</td>
+          <td>${primaryArt ? artLink(primaryArt.id, primaryArt.name, "link-btn-sub") : "없음"}</td>
           <td>${esc(statusText)}</td>
         </tr>
       `;
@@ -891,7 +923,8 @@ function renderJianghuTab(playerSect) {
       const ctrl = reg.controllerSectId ? state.sects[reg.controllerSectId] : null;
       const cls = ctrl ? (ctrl.isPlayer ? "player" : "occupied") : "";
       const label = ctrl ? `${reg.name} · ${ctrl.name}` : reg.name;
-      return `<div class="map-node ${cls}" style="left:${reg.x}%;top:${reg.y}%;" title="${esc(label)}">${esc(label)}</div>`;
+      const actionAttr = ctrl ? `data-action="open-sect-detail" data-sect-id="${esc(ctrl.id)}"` : "";
+      return `<div class="map-node ${cls}" ${actionAttr} style="left:${reg.x}%;top:${reg.y}%;" title="${esc(label)}">${esc(label)}</div>`;
     })
     .join("");
 
@@ -900,11 +933,11 @@ function renderJianghuTab(playerSect) {
     ordersCards += `
       <div class="item-card genius-card">
         <div class="row">
-          <div><span class="badge badge-supreme">천하제일문파</span> <strong>${esc(sup.sectName)}</strong></div>
+          <div><span class="badge badge-supreme">천하제일문파</span> ${sectLink(sup.sectId, sup.sectName, "link-btn-accent")}</div>
           <span class="small muted">추대 ${sup.acclaimedYear}년</span>
         </div>
         <div class="small" style="margin-top:4px;">
-          자연경 대종사 ${esc(sup.masterName)} 배출${sup.expiresYear ? ` (여광 ${sup.expiresYear}년까지)` : " (현역 생존)"}
+          자연경 대종사 ${charLink(sup.masterId, sup.masterName)} 배출${sup.expiresYear ? ` (여광 ${sup.expiresYear}년까지)` : " (현역 생존)"}
         </div>
       </div>
     `;
@@ -912,14 +945,14 @@ function renderJianghuTab(playerSect) {
 
   ordersCards += (state.world.namedOrders || [])
     .map((o) => {
-      const names = o.memberSectIds.map((id) => esc(state.sects[id]?.name || "미상")).join(", ");
+      const namesHtml = o.memberSectIds.map((id) => sectLink(id, null, "link-btn-sub")).join(", ");
       return `
         <div class="item-card">
           <div class="row">
             <strong>${esc(o.title)}</strong>
             <span class="small muted">성립 강호력 ${o.establishedYear}년 (갱신 ${o.lastUpdatedYear}년)</span>
           </div>
-          <div class="small" style="margin-top:4px;">${names}</div>
+          <div class="small" style="margin-top:4px;">${namesHtml}</div>
         </div>
       `;
     })
@@ -955,14 +988,14 @@ function renderJianghuTab(playerSect) {
 
       return `
         <tr>
-          <td><strong>${esc(s.name)}</strong>${s.isPlayer ? ` <span class="badge badge-accent">본문</span>` : ""}</td>
+          <td>${sectLink(s.id)}${s.isPlayer ? ` <span class="badge badge-accent">본문</span>` : ""}</td>
           <td>${esc(s.orgType)} · ${esc(s.alignment)}</td>
           <td>${esc(regName)}</td>
           <td>${esc(TIER_NAMES[s.tier] || "초막")} ${tierExtra}</td>
           <td>
             ${
               leader
-                ? `<button type="button" class="link-btn" data-action="open-char-detail" data-char-id="${esc(leader.id)}">${esc(fullName(leader))}</button> <span class="small muted">(${esc(REALM_NAMES[leader.realm.rankIndex])})</span>`
+                ? `${charLink(leader.id)} <span class="small muted">(${esc(REALM_NAMES[leader.realm.rankIndex])})</span>`
                 : "공석"
             }
           </td>
@@ -991,7 +1024,7 @@ function renderJianghuTab(playerSect) {
       <section class="panel">
         <div class="panel-head">
           <h2 class="panel-title">강호여지도</h2>
-          <span class="small muted">활성 세력 ${activeSects.length}곳</span>
+          <span class="small muted">활성 세력 ${activeSects.length}곳 · 거점 클릭 시 문파 상세</span>
         </div>
         <div class="map-canvas">${mapNodes}</div>
       </section>
@@ -1008,7 +1041,7 @@ function renderJianghuTab(playerSect) {
     <section class="panel">
       <div class="panel-head">
         <h2 class="panel-title">중원 세력 현황 및 문파 비무</h2>
-        <span class="small muted">위상·역사점수 순 정렬 · 3인 연승전(승자승)</span>
+        <span class="small muted">세력명·수장 클릭 시 상세 정보 열람</span>
       </div>
       <div class="table-wrap">
         <table>
@@ -1068,8 +1101,26 @@ function renderJianghuTab(playerSect) {
 }
 
 // =========================================================
-// 탭 4: 연대기 로그
+// 탭 4: 연대기 로그 (관련 문파 · 인물 · 무공 바로가기 칩 포함)
 // =========================================================
+function buildLogRefChipsHtml(refs) {
+  if (!refs) return "";
+  const chips = [];
+  for (const id of (refs.sectIds || []).slice(0, 4)) {
+    const s = state.sects?.[id];
+    if (s) chips.push(`<button type="button" class="ref-chip" data-action="open-sect-detail" data-sect-id="${esc(id)}">문파: ${esc(s.name)}</button>`);
+  }
+  for (const id of (refs.charIds || []).slice(0, 4)) {
+    const c = state.characters?.[id];
+    if (c) chips.push(`<button type="button" class="ref-chip" data-action="open-char-detail" data-char-id="${esc(id)}">인물: ${esc(fullName(c))}</button>`);
+  }
+  for (const id of (refs.artIds || []).slice(0, 3)) {
+    const a = state.martialArts?.[id];
+    if (a) chips.push(`<button type="button" class="ref-chip" data-action="open-art-detail" data-art-id="${esc(id)}">무공: ${esc(a.name)}</button>`);
+  }
+  return chips.length ? `<div class="controls-inline" style="margin-top:6px;">${chips.join("")}</div>` : "";
+}
+
 function renderChronicleTab() {
   const logs = (state.chronicle || [])
     .filter((l) => (l.importance ?? 1) >= ui.chronicleMinImp)
@@ -1088,6 +1139,7 @@ function renderChronicleTab() {
           <div class="small muted">강호력 ${l.year}년 ${seasonText} · [${esc(l.type)}]</div>
           <div style="margin-top:2px;">${esc(l.narrative)}</div>
           ${highlight}
+          ${buildLogRefChipsHtml(l.refs)}
         </div>
       `;
     })
@@ -1109,25 +1161,57 @@ function renderChronicleTab() {
 }
 
 // =========================================================
-// 공용 상세 모달 제어 (인물록 상세 / 비무 결과)
+// 공용 상세 모달 제어 (인물 · 문파 · 무공 · 비무 결과 + 뒤로가기 스택)
 // =========================================================
+function pushDetailNavigation(type, id, fromBack = false) {
+  if (!fromBack && ui.currentDetail && (ui.currentDetail.type !== type || ui.currentDetail.id !== id)) {
+    ui.detailStack.push(ui.currentDetail);
+    if (ui.detailStack.length > 20) ui.detailStack.shift();
+  }
+  ui.currentDetail = { type, id };
+  ui.activeMatchModal = null;
+}
+
 function openDetailModal(title, subtitle, bodyHtml) {
   document.getElementById("detail-modal-title").textContent = title;
   document.getElementById("detail-modal-subtitle").textContent = subtitle;
   document.getElementById("detail-modal-body").innerHTML = bodyHtml;
-  document.getElementById("detail-modal").classList.add("open");
+
+  const backBtn = document.getElementById("detail-modal-back");
+  if (backBtn) {
+    backBtn.style.display = ui.detailStack.length > 0 ? "inline-block" : "none";
+  }
+
+  const modal = document.getElementById("detail-modal");
+  modal.classList.add("open");
+  const box = modal.querySelector(".modal-box");
+  if (box) box.scrollTop = 0;
 }
 
 function closeDetailModal() {
   ui.activeMatchModal = null;
+  ui.currentDetail = null;
+  ui.detailStack = [];
   document.getElementById("detail-modal").classList.remove("open");
 }
 
-function openCharacterDetailModal(charId) {
+function navigateDetailBack() {
+  const prev = ui.detailStack.pop();
+  if (!prev) return;
+  if (prev.type === "char") openCharacterDetailModal(prev.id, { fromBack: true });
+  else if (prev.type === "sect") openSectDetailModal(prev.id, { fromBack: true });
+  else if (prev.type === "art") openArtDetailModal(prev.id, { fromBack: true });
+}
+
+// ---------------------------------------------------------
+// 상세 모달 1: 인물 상세 (소속 문파 · 장착 무공 · 유산 · 개인 연표)
+// ---------------------------------------------------------
+function openCharacterDetailModal(charId, options = {}) {
   const c = state.characters?.[charId];
   if (!c) return;
 
-  ui.activeMatchModal = null;
+  pushDetailNavigation("char", charId, options.fromBack);
+
   const genius = isCenturyGenius(c);
   const sect = c.sectId ? state.sects?.[c.sectId] : null;
   const sectLabel = sect
@@ -1165,7 +1249,7 @@ function openCharacterDetailModal(charId) {
             <div class="item-card">
               <div class="row">
                 <div>
-                  <strong>${esc(art.name)}</strong>
+                  ${artLink(art.id)}
                   ${info.equipped ? `<span class="badge badge-jade">장착 중</span>` : `<span class="badge">보유</span>`}
                   <span class="badge badge-accent">${esc(REALM_NAMES[art.rankIndex])}</span>
                   <span class="badge">${esc(art.category)} · ${art.evolution?.generation || 1}세대</span>
@@ -1198,10 +1282,9 @@ function openCharacterDetailModal(charId) {
     `;
   }
   if (mentorLegacy) {
-    const src = state.characters?.[mentorLegacy.sourceCharId];
     legacyNoteHtml += `
       <div class="item-card" style="margin-bottom:8px;">
-        <div class="small"><strong>전승 사부 유산:</strong> ${esc(src ? fullName(src) : "선대 고수")} (${esc(mentorLegacy.bonus.specialtyCategory)} 특화 · 오성 +${mentorLegacy.bonus.insightAdd} · 돌파 +${fmt(mentorLegacy.bonus.breakthroughRateAdd * 100, 1)}%)</div>
+        <div class="small"><strong>전승 사부 유산:</strong> ${charLink(mentorLegacy.sourceCharId, null, "link-btn-accent")} (${esc(mentorLegacy.bonus.specialtyCategory)} 특화 · 오성 +${mentorLegacy.bonus.insightAdd} · 돌파 +${fmt(mentorLegacy.bonus.breakthroughRateAdd * 100, 1)}%)</div>
       </div>
     `;
   }
@@ -1231,7 +1314,10 @@ function openCharacterDetailModal(charId) {
   const subtitleText = `${sectLabel} · ${c.role} · ${realmName} · ${statusLabel}`;
 
   const bodyHtml = `
-    <div class="small muted">출신: ${esc(c.origin)} | ${esc(birthText)}${c.timeline?.joinYear ? ` | 입문 강호력 ${c.timeline.joinYear}년` : ""} | 야망 ${c.ambition}</div>
+    <div class="small muted">
+      소속: ${sect ? sectLink(sect.id, sectLabel, "link-btn-accent") : "무소속 재야"} |
+      출신: ${esc(c.origin)} | ${esc(birthText)}${c.timeline?.joinYear ? ` | 입문 강호력 ${c.timeline.joinYear}년` : ""} | 야망 ${c.ambition}
+    </div>
     <div class="controls-inline" style="margin-top:6px;">
       ${c.realm?.rankIndex === 7 ? `<span class="badge badge-supreme">자연경 대종사</span>` : ""}
       ${getTalentBadgeHtml(c)}
@@ -1262,10 +1348,351 @@ function openCharacterDetailModal(charId) {
   openDetailModal(titleText, subtitleText, bodyHtml);
 }
 
+// ---------------------------------------------------------
+// 상세 모달 2: 문파 상세 (위상 · 계보 · 소속 문도 · 소장 비급 · 유산 · 연혁)
+// ---------------------------------------------------------
+function openSectDetailModal(sectId, options = {}) {
+  const s = state.sects?.[sectId];
+  if (!s) return;
+
+  pushDetailNavigation("sect", sectId, options.fromBack);
+
+  const ms = ensureSectMilestones(s);
+  const sup = getActiveSupremeSect();
+  const isSupreme = Boolean(sup && sup.sectId === s.id);
+  const regName = state.world?.regions?.[s.regionId]?.name || "중원";
+  const tierName = TIER_NAMES[s.tier] || "초막";
+  const ceilingRank = getSectRealmCeiling(s);
+  const longevity = Math.max(0, (s.extinctYear ?? state.meta.worldYear) - (s.foundedYear || 1));
+
+  const livingMembers = Object.values(state.characters || {})
+    .filter((c) => c.sectId === s.id && c.status !== "dead")
+    .sort(
+      (a, b) =>
+        Number(b.id === s.leaderId) - Number(a.id === s.leaderId) ||
+        b.realm.rankIndex - a.realm.rankIndex ||
+        calculateCombatPower(state, b).total - calculateCombatPower(state, a).total
+    );
+
+  const ownedArts = (s.ownedArtIds || []).map((id) => state.martialArts?.[id]).filter(Boolean);
+  const legacies = Object.values(state.legacies || {}).filter((l) => l.sectId === s.id);
+  const hasGenius = livingMembers.some((c) => isCenturyGenius(c));
+  const fastTrack = hasGenius || state.meta.worldYear <= (ms.geniusFastTrackUntil || 0);
+
+  // 소속 천하 호칭 확인
+  const belongedOrders = (state.world?.namedOrders || [])
+    .filter((o) => Array.isArray(o.memberSectIds) && o.memberSectIds.includes(s.id))
+    .map((o) => o.title);
+
+  // 외교 관계
+  const relEntries = Object.entries(s.relations || {})
+    .filter(([otherId]) => Boolean(state.sects?.[otherId]))
+    .sort((a, b) => b[1] - a[1]);
+
+  const relHtml = relEntries.length
+    ? relEntries
+        .map(([otherId, score]) => {
+          const badgeCls = score >= 25 ? "badge-jade" : score <= -25 ? "badge-danger" : "";
+          return `<span class="badge ${badgeCls}">${sectLink(otherId, null, "link-btn-sub")} ${score > 0 ? `+${score}` : score}</span>`;
+        })
+        .join(" ")
+    : `<span class="small muted">기록된 주요 외교 관계 없음</span>`;
+
+  // 문도 목록
+  const membersHtml = livingMembers.length
+    ? livingMembers
+        .map((c) => {
+          const pow = calculateCombatPower(state, c).total;
+          const primaryArt = getPrimaryArtObj(c);
+          return `
+            <div class="item-card ${isCenturyGenius(c) ? "genius-card" : ""}">
+              <div class="row">
+                <div>
+                  ${charLink(c.id)}
+                  ${c.id === s.leaderId ? `<span class="badge badge-jade">현임 수장</span>` : ""}
+                  ${getTalentBadgeHtml(c)}
+                  <span class="badge">${esc(c.role)}</span>
+                  <span class="badge badge-accent">${esc(REALM_NAMES[c.realm.rankIndex])}</span>
+                </div>
+                <span class="small">무력 <strong>${fmt(pow, 1)}</strong> · ${getCharacterAge(state, c)}세</span>
+              </div>
+              <div class="small muted" style="margin-top:3px;">
+                주력 무공: ${primaryArt ? artLink(primaryArt.id, primaryArt.name, "link-btn-sub") : "없음"}
+                ${c.status === "injured" ? " | 부상 중" : ""}
+              </div>
+            </div>
+          `;
+        })
+        .join("")
+    : `<div class="small muted">현재 생존한 활동 문도가 없습니다.</div>`;
+
+  // 소장 비급 목록
+  const artsHtml = ownedArts.length
+    ? ownedArts
+        .map(
+          (a) => `
+            <div class="item-card">
+              <div class="row">
+                <div>
+                  ${artLink(a.id)}
+                  <span class="badge badge-accent">${esc(REALM_NAMES[a.rankIndex])}</span>
+                  <span class="badge">${esc(a.category)} · ${a.evolution?.generation || 1}세대</span>
+                </div>
+                <span class="small muted">위력 x${fmt(a.combat?.powerCoef, 2)}</span>
+              </div>
+              ${a.lore?.summary ? `<div class="small muted" style="margin-top:3px;">${esc(a.lore.summary)}</div>` : ""}
+            </div>
+          `
+        )
+        .join("")
+    : `<div class="small muted">소장 중인 비급이 없습니다.</div>`;
+
+  // 선대 유산
+  const legaciesHtml = legacies.length
+    ? legacies
+        .map(
+          (l) => `
+            <div class="item-card">
+              <div class="small">
+                <strong>${charLink(l.sourceCharId)}</strong> (${esc(l.bonus.specialtyCategory)} 특화 · 오성 +${l.bonus.insightAdd} · 돌파 +${fmt(l.bonus.breakthroughRateAdd * 100, 1)}%)
+              </div>
+              <div class="small muted" style="margin-top:2px;">${esc(l.summary)}</div>
+            </div>
+          `
+        )
+        .join("")
+    : `<div class="small muted">축적된 선대 유산이 없습니다.</div>`;
+
+  // 문파 연혁
+  const historyLogs = getSectHistory(state, s.id).slice(0, 30);
+  const historyHtml = historyLogs.length
+    ? historyLogs
+        .map(
+          (l) => `
+            <div class="log-entry imp-${l.importance || 1}">
+              <div class="small muted">강호력 ${l.year}년 ${SEASONS[l.season] || ""} · [${esc(l.type)}]</div>
+              <div class="small" style="margin-top:2px;">${esc(l.narrative)}</div>
+            </div>
+          `
+        )
+        .join("")
+    : `<div class="small muted">기록된 문파 연혁이 없습니다.</div>`;
+
+  const fac = s.facilities || {};
+  const facText = `연무장 Lv.${fac.trainingGround || 0} · 장경각 Lv.${fac.library || 0} · 약방 Lv.${fac.apothecary || 0} · 표국 Lv.${fac.escortAgency || 0}`;
+
+  const badgesHtml = [
+    isSupreme ? `<span class="badge badge-supreme">천하제일문파</span>` : "",
+    s.isPlayer ? `<span class="badge badge-accent">본 문파</span>` : "",
+    s.status === "extinct" ? `<span class="badge badge-danger">멸문 (${s.extinctYear}년)</span>` : `<span class="badge badge-jade">활성</span>`,
+    hasGenius ? `<span class="badge badge-genius">천재 보유</span>` : fastTrack ? `<span class="badge badge-accent">쾌속 승급</span>` : "",
+    ...belongedOrders.map((o) => `<span class="badge badge-info">${esc(o)}</span>`)
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  const actionRow =
+    !s.isPlayer && s.status === "active"
+      ? `<div class="controls-inline" style="margin-bottom:10px;"><button class="btn-primary btn-sm" data-action="sect-match" data-sect-id="${esc(s.id)}">이 문파에 비무 신청 (3인 연승전)</button></div>`
+      : "";
+
+  const subtitleText = `${s.orgType} · ${s.alignment} · ${regName} · ${tierName} (지원 경지 ${REALM_NAMES[ceilingRank]})`;
+
+  const bodyHtml = `
+    <div class="controls-inline" style="margin-top:0;margin-bottom:8px;">${badgesHtml}</div>
+    ${actionRow}
+    <div class="small muted">
+      개창: 강호력 ${s.foundedYear}년 (${longevity}년 존속 · 제${s.lineage?.generationCount || 1}대) |
+      개파조사: ${s.lineage?.founderId ? charLink(s.lineage.founderId, null, "link-btn-accent") : "미상"} |
+      현임 수장: ${s.leaderId ? charLink(s.leaderId) : "공석"}
+      ${s.lineage?.parentSectId ? ` | 모문파: ${sectLink(s.lineage.parentSectId, null, "link-btn-sub")}` : ""}
+    </div>
+    <div class="small muted" style="margin-top:3px;">시설: ${esc(facText)}</div>
+
+    <div class="kv-grid">
+      <div class="kv-item"><span class="stat-label">위상 / 지원 경지</span><strong>${esc(tierName)} (${esc(REALM_NAMES[ceilingRank])})</strong></div>
+      <div class="kv-item"><span class="stat-label">역사 점수 / 명성</span><strong>${fmt(s.historyScore)} / ${fmt(s.resources?.reputation)}</strong></div>
+      <div class="kv-item"><span class="stat-label">천하 공적 / 역대 최고</span><strong>${ms.majorFeats || 0}회 / ${esc(REALM_NAMES[ms.peakRankAchieved || 0])}</strong></div>
+      <div class="kv-item"><span class="stat-label">문도 / 비급 / 유산</span><strong>${livingMembers.length}명 / ${ownedArts.length}종 / ${legacies.length}건</strong></div>
+    </div>
+
+    <div class="small" style="margin-bottom:10px;"><strong>외교 관계:</strong> ${relHtml}</div>
+
+    <div class="panel-title" style="margin:12px 0 6px;">생존 문도 (${livingMembers.length}명)</div>
+    <div class="item-list">${membersHtml}</div>
+
+    <hr class="divider" />
+
+    <div class="panel-title" style="margin:0 0 6px;">소장 비급 (${ownedArts.length}종)</div>
+    <div class="item-list">${artsHtml}</div>
+
+    <hr class="divider" />
+
+    <div class="panel-title" style="margin:0 0 6px;">선대 유산 (${legacies.length}건)</div>
+    <div class="item-list">${legaciesHtml}</div>
+
+    <hr class="divider" />
+
+    <div class="panel-title" style="margin:0 0 8px;">문파 연혁 (${historyLogs.length}건)</div>
+    <div class="item-list">${historyHtml}</div>
+  `;
+
+  openDetailModal(s.name, subtitleText, bodyHtml);
+}
+
+// ---------------------------------------------------------
+// 상세 모달 3: 무공 상세 (초식 · 상성 · 진화 계보 · 소장 문파 · 습득 인물 · 기록)
+// ---------------------------------------------------------
+function openArtDetailModal(artId, options = {}) {
+  const a = state.martialArts?.[artId];
+  if (!a) return;
+
+  pushDetailNavigation("art", artId, options.fromBack);
+
+  const realmName = REALM_NAMES[a.rankIndex ?? 0] || "삼류";
+  const gen = a.evolution?.generation || 1;
+  const parentArt = a.evolution?.parentArtId ? state.martialArts?.[a.evolution.parentArtId] : null;
+  const childArts = Object.values(state.martialArts || {}).filter(
+    (other) => other.evolution?.parentArtId === a.id
+  );
+
+  // 소장 문파
+  const holdingSects = Object.values(state.sects || {}).filter(
+    (s) => Array.isArray(s.ownedArtIds) && s.ownedArtIds.includes(a.id)
+  );
+
+  // 습득 인물 (생존자 우선, 숙련도 순)
+  const learners = Object.values(state.characters || {})
+    .filter((c) => Boolean(c.learnedArts?.[a.id]))
+    .sort(
+      (aChar, bChar) =>
+        Number(bChar.status !== "dead") - Number(aChar.status !== "dead") ||
+        (bChar.learnedArts[a.id]?.mastery || 0) - (aChar.learnedArts[a.id]?.mastery || 0) ||
+        bChar.realm.rankIndex - aChar.realm.rankIndex
+    );
+
+  // 관련 연대기
+  const artHistory = (state.chronicle || [])
+    .filter((l) => Array.isArray(l.refs?.artIds) && l.refs.artIds.includes(a.id))
+    .slice()
+    .reverse();
+
+  const movesHtml = (a.lore?.moves || []).length
+    ? a.lore.moves.map((m, idx) => `<span class="badge">${idx + 1}초 · ${esc(m)}</span>`).join(" ")
+    : `<span class="small muted">기록된 초식 없음</span>`;
+
+  const keywordsHtml = (a.evolution?.keywords || []).length
+    ? a.evolution.keywords.map((k) => `<span class="badge badge-info">#${esc(k)}</span>`).join(" ")
+    : "";
+
+  const counterHtml = (a.combat?.counterTags || []).length
+    ? a.combat.counterTags.map((t) => `<span class="badge badge-jade">${esc(t)}</span>`).join(" ")
+    : `<span class="small muted">없음</span>`;
+
+  const weakHtml = (a.combat?.weakTags || []).length
+    ? a.combat.weakTags.map((t) => `<span class="badge badge-danger">${esc(t)}</span>`).join(" ")
+    : `<span class="small muted">없음</span>`;
+
+  const childHtml = childArts.length
+    ? childArts.map((ch) => `${artLink(ch.id)} (${ch.evolution?.generation || 2}세대 · ${esc(REALM_NAMES[ch.rankIndex])})`).join(", ")
+    : `<span class="muted">파생된 상위 개량 무공 없음</span>`;
+
+  const holdingSectsHtml = holdingSects.length
+    ? holdingSects
+        .map((s) => `${sectLink(s.id)}${s.status === "extinct" ? " (멸문)" : ""}`)
+        .join(", ")
+    : `<span class="muted">현재 소장 문파 없음 (재야 전승 또는 실전)</span>`;
+
+  const learnersHtml = learners.length
+    ? learners
+        .slice(0, 20)
+        .map((c) => {
+          const info = c.learnedArts[a.id];
+          const sect = c.sectId ? state.sects?.[c.sectId] : null;
+          return `
+            <div class="item-card">
+              <div class="row">
+                <div>
+                  ${charLink(c.id)}
+                  <span class="badge">${esc(REALM_NAMES[c.realm.rankIndex])}</span>
+                  ${info.equipped ? `<span class="badge badge-jade">장착 중</span>` : ""}
+                  ${c.status === "dead" ? `<span class="badge">고인</span>` : ""}
+                </div>
+                <span class="small">숙련 <strong>${fmt(info.mastery)}%</strong> · ${sect ? sectLink(sect.id, sect.name, "link-btn-sub") : "무소속"}</span>
+              </div>
+            </div>
+          `;
+        })
+        .join("")
+    : `<div class="small muted">이 무공을 익힌 기록이 없습니다.</div>`;
+
+  const historyHtml = artHistory.length
+    ? artHistory
+        .map(
+          (l) => `
+            <div class="log-entry imp-${l.importance || 1}">
+              <div class="small muted">강호력 ${l.year}년 ${SEASONS[l.season] || ""} · [${esc(l.type)}]</div>
+              <div class="small" style="margin-top:2px;">${esc(l.narrative)}</div>
+            </div>
+          `
+        )
+        .join("")
+    : `<div class="small muted">연대기에 기록된 관련 사건이 없습니다.</div>`;
+
+  const subtitleText = `${a.category} · ${realmName}급 · ${gen}세대 · 강호력 ${a.createdYear || 1}년 창안`;
+
+  const bodyHtml = `
+    <div class="small muted">
+      창안자: ${a.creatorId ? charLink(a.creatorId, null, "link-btn-accent") : "미상"} |
+      발원 세력: ${a.originSectId ? sectLink(a.originSectId, null, "link-btn-accent") : "재야 독자 창안"}
+    </div>
+    ${keywordsHtml ? `<div class="controls-inline" style="margin-top:6px;">${keywordsHtml}</div>` : ""}
+
+    <div class="kv-grid">
+      <div class="kv-item"><span class="stat-label">무공 등급</span><strong>${esc(realmName)}</strong></div>
+      <div class="kv-item"><span class="stat-label">위력 계수</span><strong>x${fmt(a.combat?.powerCoef, 2)}</strong></div>
+      <div class="kv-item"><span class="stat-label">진화 세대</span><strong>${gen}세대</strong></div>
+      <div class="kv-item"><span class="stat-label">내공 소모</span><strong>${fmt(a.combat?.qiCost)}</strong></div>
+    </div>
+
+    <div class="item-card" style="margin-bottom:10px;">
+      <div class="small">${esc(a.lore?.summary || "전해지는 해설이 없습니다.")}</div>
+      <div class="controls-inline" style="margin-top:8px;">${movesHtml}</div>
+    </div>
+
+    <div class="item-card" style="margin-bottom:10px;">
+      <div class="small"><strong>상성 유리:</strong> ${counterHtml}</div>
+      <div class="small" style="margin-top:4px;"><strong>상성 불리:</strong> ${weakHtml}</div>
+    </div>
+
+    <div class="item-card" style="margin-bottom:10px;">
+      <div class="small"><strong>원류 무공:</strong> ${parentArt ? `${artLink(parentArt.id)} (${parentArt.evolution?.generation || 1}세대)` : `<span class="muted">1세대 원전</span>`}</div>
+      <div class="small" style="margin-top:4px;"><strong>파생 진화:</strong> ${childHtml}</div>
+      <div class="small" style="margin-top:4px;"><strong>소장 문파:</strong> ${holdingSectsHtml}</div>
+    </div>
+
+    <div class="panel-title" style="margin:12px 0 6px;">습득 무인 (${learners.length}명)</div>
+    <div class="item-list">${learnersHtml}</div>
+
+    <hr class="divider" />
+
+    <div class="panel-title" style="margin:0 0 8px;">비급 연대기 (${artHistory.length}건)</div>
+    <div class="item-list">${historyHtml}</div>
+  `;
+
+  openDetailModal(a.name, subtitleText, bodyHtml);
+}
+
+// ---------------------------------------------------------
+// 상세 모달 4: 문파 비무 / 위기 토벌 결과 모달
+// ---------------------------------------------------------
 function openMatchResultModal(matchResult, titleOverride = null) {
   if (!matchResult?.ok) return;
 
+  ui.detailStack = [];
+  ui.currentDetail = null;
   ui.activeMatchModal = matchResult;
+
   const modeLabel = matchResult.log?.outcome?.mode === "best_of_3" ? "순번제 대결" : "3인 연승전(승자승)";
   const title = titleOverride || `문파 비무 결과: ${matchResult.winnerSectName} 승`;
   const subtitle = `${matchResult.winnerSectName} vs ${matchResult.loserSectName} · ${modeLabel} · 총 ${matchResult.matches.length}전`;
@@ -1273,18 +1700,23 @@ function openMatchResultModal(matchResult, titleOverride = null) {
   const matchesHtml = (matchResult.matches || [])
     .map((m) => {
       const snapEntries = Object.entries(m.powerSnapshot || {});
+      const fighterIds = snapEntries.map(([id]) => id);
+      const fighterAHtml = fighterIds[0] ? charLink(fighterIds[0], m.fighterA) : esc(m.fighterA);
+      const fighterBHtml = fighterIds[1] ? charLink(fighterIds[1], m.fighterB) : esc(m.fighterB);
+
       const snapHtml = snapEntries
         .map(([charId, snap]) => {
-          const name = state.characters?.[charId] ? fullName(state.characters[charId]) : charId;
           const countered = snap?.matchup?.countered || [];
           const weakened = snap?.matchup?.weakened || [];
+          const matchedArt = Object.values(state.martialArts || {}).find((art) => art.name === snap.primaryArtName);
+          const artText = matchedArt ? artLink(matchedArt.id, matchedArt.name, "link-btn-sub") : esc(snap.primaryArtName);
           const tagBadges = [
             countered.length ? `<span class="badge badge-jade">상성 유리: ${esc(countered.join(", "))}</span>` : "",
             weakened.length ? `<span class="badge badge-danger">상성 불리: ${esc(weakened.join(", "))}</span>` : ""
           ].join(" ");
           return `
             <div class="small" style="margin-top:3px;">
-              <strong>${esc(name)}</strong>: 전투력 ${fmt(snap.total, 1)} · 주력 '${esc(snap.primaryArtName)}' (상성 x${fmt(snap.matchup?.multiplier ?? 1, 2)}) ${tagBadges}
+              ${charLink(charId)}: 전투력 ${fmt(snap.total, 1)} · 주력 '${artText}' (상성 x${fmt(snap.matchup?.multiplier ?? 1, 2)}) ${tagBadges}
             </div>
           `;
         })
@@ -1304,7 +1736,7 @@ function openMatchResultModal(matchResult, titleOverride = null) {
       return `
         <div class="item-card">
           <div class="row">
-            <strong>제${m.matchNo}전: ${esc(m.fighterA)} vs ${esc(m.fighterB)}</strong>
+            <strong>제${m.matchNo}전: ${fighterAHtml} vs ${fighterBHtml}</strong>
             <span class="badge badge-accent">${esc(m.winnerName)} 승 (${m.roundsPlayed}합)</span>
           </div>
           ${snapHtml}
@@ -1422,7 +1854,6 @@ async function handleFetchModels(btn) {
       .join("");
   }
 
-  // API 키와 추천 최신 모델 ID를 입력란 및 저장소에 즉시 반영
   setApiKey(keyInput);
   const savedIds = setModelIds(res.recommended);
   if (flashInput) flashInput.value = savedIds.flash;
@@ -1476,8 +1907,16 @@ document.addEventListener("click", async (e) => {
     closeSettingsModal();
   } else if (action === "close-detail") {
     closeDetailModal();
+  } else if (action === "detail-back") {
+    navigateDetailBack();
+  } else if (action === "open-player-sect") {
+    openSectDetailModal(state.meta.playerSectId);
   } else if (action === "open-char-detail") {
     openCharacterDetailModal(btn.dataset.charId);
+  } else if (action === "open-sect-detail") {
+    openSectDetailModal(btn.dataset.sectId);
+  } else if (action === "open-art-detail") {
+    openArtDetailModal(btn.dataset.artId);
   } else if (action === "save-api-settings") {
     setApiKey(document.getElementById("input-api-key")?.value || "");
     setModelMode(document.getElementById("select-model-mode")?.value || "auto");
