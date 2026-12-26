@@ -88,13 +88,41 @@
       text-decoration: underline;
       text-underline-offset: 3px;
       text-decoration-color: var(--border);
+      white-space: normal;
+      text-align: left;
     }
 
-    .link-btn:hover {
+    .link-btn:hover:not(:disabled) {
       background: none;
       border: none;
       color: var(--accent);
       text-decoration-color: var(--accent);
+    }
+
+    .link-btn-sub {
+      font-weight: 500;
+      color: var(--muted);
+    }
+
+    .link-btn-accent {
+      color: var(--accent);
+      text-decoration-color: rgba(197, 159, 89, 0.45);
+    }
+
+    .ref-chip {
+      display: inline-block;
+      padding: 1px 7px;
+      border-radius: 4px;
+      font-size: 11px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+
+    .ref-chip:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+      background: var(--surface-2);
     }
 
     .app-shell {
@@ -129,6 +157,12 @@
       font-size: 18px;
       font-weight: 700;
       color: var(--accent);
+      cursor: pointer;
+    }
+
+    .sect-title:hover {
+      text-decoration: underline;
+      text-underline-offset: 4px;
     }
 
     .meta-line {
@@ -284,6 +318,7 @@
       border: 1px solid var(--border);
       border-radius: 6px;
       padding: 10px 12px;
+      min-width: 0;
     }
 
     .item-card.genius-card {
@@ -334,7 +369,7 @@
 
     .req-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
       gap: 8px;
       margin-top: 10px;
     }
@@ -410,18 +445,20 @@
       transform: translate(-50%, -50%);
       padding: 3px 6px;
       border-radius: 4px;
-      background: rgba(20, 24, 29, 0.88);
+      background: rgba(20, 24, 29, 0.9);
       border: 1px solid var(--border);
       font-size: 11px;
       text-align: center;
-      max-width: 115px;
+      max-width: 120px;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
 
-    .map-node.occupied { border-color: var(--info); }
-    .map-node.player { border-color: var(--accent); color: var(--accent); font-weight: 700; z-index: 2; }
+    .map-node.occupied { border-color: var(--info); cursor: pointer; }
+    .map-node.occupied:hover { border-color: var(--accent); color: var(--accent); z-index: 3; }
+    .map-node.player { border-color: var(--accent); color: var(--accent); font-weight: 700; cursor: pointer; z-index: 2; }
+    .map-node.player:hover { background: rgba(197, 159, 89, 0.2); z-index: 3; }
 
     /* 표 */
     .table-wrap {
@@ -468,6 +505,7 @@
       border: 1px solid var(--border);
       border-radius: 6px;
       padding: 7px 9px;
+      min-width: 0;
     }
 
     .round-list {
@@ -494,24 +532,26 @@
       display: none;
       position: fixed;
       inset: 0;
-      background: rgba(0, 0, 0, 0.72);
+      background: rgba(0, 0, 0, 0.76);
       z-index: 50;
+      flex-direction: column;
       align-items: center;
       justify-content: center;
-      padding: 16px;
+      padding: 14px;
     }
 
     .modal-backdrop.open { display: flex; }
 
     .modal-box {
       width: 100%;
-      max-width: 500px;
-      max-height: 90vh;
+      max-width: 520px;
+      max-height: 88vh;
       overflow-y: auto;
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: var(--radius);
       padding: 16px;
+      min-width: 0;
     }
 
     .modal-box.modal-wide {
@@ -522,6 +562,10 @@
       display: grid;
       gap: 10px;
       margin-top: 8px;
+    }
+
+    .field {
+      min-width: 0;
     }
 
     .field label {
@@ -546,7 +590,7 @@
   <div class="app-shell">
     <header class="top-bar">
       <div class="brand-group">
-        <h1 class="sect-title" id="hdr-sect-name">청운초막</h1>
+        <h1 class="sect-title" id="hdr-sect-name" data-action="open-player-sect" title="클릭하여 본 문파 상세 보기">청운초막</h1>
         <span class="meta-line" id="hdr-world-meta">강호력 1년 봄 | 무림태동기</span>
       </div>
       <div class="top-actions">
@@ -578,7 +622,7 @@
         <button class="btn-sm" data-action="close-settings">닫기</button>
       </div>
 
-           <div class="form-grid">
+      <div class="form-grid">
         <div class="field">
           <label for="input-api-key">Gemini API 키 (미입력 시 오프라인 기본 문체로 동작)</label>
           <input id="input-api-key" type="password" placeholder="AIza..." autocomplete="off" />
@@ -607,11 +651,6 @@
             <button class="btn-primary" data-action="save-api-settings">API 설정 저장</button>
             <button data-action="fetch-models">최신 모델 자동 조회</button>
           </div>
-          <span class="small muted" id="api-status-text"></span>
-        </div>
-      </div>
-        <div class="row">
-          <button class="btn-primary" data-action="save-api-settings">API 설정 저장</button>
           <span class="small muted" id="api-status-text"></span>
         </div>
       </div>
@@ -700,15 +739,18 @@
     </div>
   </div>
 
-  <!-- 인물 상세 · 비무 결과 공용 모달 -->
+  <!-- 인물 · 문파 · 무공 · 비무 결과 공용 상세 모달 -->
   <div class="modal-backdrop" id="detail-modal">
     <div class="modal-box modal-wide">
       <div class="panel-head">
-        <div>
+        <div style="min-width:0;">
           <h2 class="panel-title" id="detail-modal-title">상세 정보</h2>
           <div class="small muted" id="detail-modal-subtitle"></div>
         </div>
-        <button class="btn-sm" data-action="close-detail">닫기</button>
+        <div class="controls-inline" style="margin-top:0;">
+          <button class="btn-sm" id="detail-modal-back" data-action="detail-back" style="display:none;">이전</button>
+          <button class="btn-sm" data-action="close-detail">닫기</button>
+        </div>
       </div>
       <div id="detail-modal-body"></div>
     </div>
