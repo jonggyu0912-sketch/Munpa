@@ -1,0 +1,700 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>강호연대기 - 무협 문파 경영</title>
+  <style>
+    :root {
+      --bg: #111315;
+      --surface: #181c20;
+      --surface-2: #20262c;
+      --border: #2c343d;
+      --text: #e6e9ec;
+      --muted: #9aa5b1;
+      --accent: #c59f59;
+      --accent-soft: rgba(197, 159, 89, 0.14);
+      --jade: #4ea88a;
+      --danger: #d95d5d;
+      --info: #5d9bd9;
+      --radius: 8px;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+    }
+
+    button, input, select {
+      font: inherit;
+      color: var(--text);
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 10px;
+      max-width: 100%;
+    }
+
+    button {
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+      white-space: nowrap;
+    }
+
+    button:hover:not(:disabled) {
+      border-color: var(--accent);
+      background: #283038;
+    }
+
+    button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      color: #14120e;
+      border-color: var(--accent);
+      font-weight: 600;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: #d6b16c;
+      border-color: #d6b16c;
+    }
+
+    .btn-danger {
+      border-color: var(--danger);
+      color: #f4a4a4;
+    }
+
+    .btn-sm {
+      padding: 4px 8px;
+      font-size: 12px;
+    }
+
+    .link-btn {
+      background: none;
+      border: none;
+      padding: 0;
+      color: var(--text);
+      font-weight: 700;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+      text-decoration-color: var(--border);
+    }
+
+    .link-btn:hover {
+      background: none;
+      border: none;
+      color: var(--accent);
+      text-decoration-color: var(--accent);
+    }
+
+    .app-shell {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 12px 14px 48px;
+    }
+
+    /* 상단 헤더 */
+    .top-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      margin-bottom: 12px;
+    }
+
+    .brand-group {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .sect-title {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 700;
+      color: var(--accent);
+    }
+
+    .meta-line {
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .top-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+
+    .resource-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .stat-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 8px 12px;
+      min-width: 0;
+    }
+
+    .stat-label {
+      font-size: 11px;
+      color: var(--muted);
+      display: block;
+    }
+
+    .stat-value {
+      font-size: 15px;
+      font-weight: 700;
+    }
+
+    /* 알림 배너 */
+    .notice-bar {
+      display: none;
+      padding: 9px 12px;
+      border-radius: var(--radius);
+      background: var(--accent-soft);
+      border: 1px solid var(--accent);
+      margin-bottom: 12px;
+      font-size: 13px;
+    }
+
+    .notice-bar.show { display: block; }
+    .notice-bar.error { background: rgba(217, 93, 93, 0.14); border-color: var(--danger); }
+
+    /* 4개 메인 탭 */
+    .tabs {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 6px;
+      margin-bottom: 14px;
+    }
+
+    .tab-btn {
+      padding: 9px 6px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      font-weight: 600;
+      text-align: center;
+    }
+
+    .tab-btn.active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    /* 카드 및 레이아웃 */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    @media (max-width: 780px) {
+      .grid-2 { grid-template-columns: 1fr; }
+      .tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px;
+      margin-bottom: 12px;
+      min-width: 0;
+    }
+
+    .panel-head {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 10px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .panel-title {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 700;
+    }
+
+    .muted { color: var(--muted); }
+    .small { font-size: 12px; }
+
+    /* 배지 */
+    .badge {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+    }
+
+    .badge-accent { border-color: var(--accent); color: var(--accent); }
+    .badge-jade { border-color: var(--jade); color: var(--jade); }
+    .badge-danger { border-color: var(--danger); color: var(--danger); }
+    .badge-info { border-color: var(--info); color: #9ec8f2; }
+    .badge-genius {
+      background: rgba(197, 159, 89, 0.24);
+      border-color: #e6c57a;
+      color: #f6e2b3;
+    }
+    .badge-supreme {
+      background: #c59f59;
+      border-color: #f0d79a;
+      color: #14120e;
+      font-weight: 700;
+    }
+
+    .item-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .item-card {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px 12px;
+    }
+
+    .item-card.genius-card {
+      border-color: var(--accent);
+      background: rgba(197, 159, 89, 0.08);
+    }
+
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .controls-inline {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      margin-top: 8px;
+    }
+
+    /* 위기 / 대회 / 천하제일문파 / 위상 심사 배너 */
+    .alert-panel {
+      border-color: var(--danger);
+      background: rgba(217, 93, 93, 0.08);
+    }
+
+    .tourney-panel {
+      border-color: var(--accent);
+      background: rgba(197, 159, 89, 0.08);
+    }
+
+    .supreme-panel {
+      border-color: #e6c57a;
+      background: linear-gradient(135deg, rgba(197, 159, 89, 0.2) 0%, rgba(24, 28, 32, 0.96) 72%);
+    }
+
+    .tier-panel {
+      border-color: #3a4450;
+    }
+
+    .tier-panel.fast-track {
+      border-color: var(--accent);
+      background: linear-gradient(180deg, rgba(197, 159, 89, 0.09) 0%, var(--surface) 100%);
+    }
+
+    .req-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 8px;
+      margin-top: 10px;
+    }
+
+    .req-item {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+    }
+
+    .req-item.met { border-color: rgba(78, 168, 138, 0.65); }
+    .req-item.unmet { border-color: var(--border); }
+
+    .req-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .req-val {
+      margin-top: 3px;
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .lock-note {
+      display: inline-block;
+      font-size: 12px;
+      color: #d8a46f;
+      padding: 3px 8px;
+      border-radius: 4px;
+      background: rgba(216, 164, 111, 0.1);
+      border: 1px solid rgba(216, 164, 111, 0.35);
+    }
+
+    .warn-note {
+      margin-top: 5px;
+      font-size: 12px;
+      color: #f0a1a1;
+    }
+
+    .progress-track {
+      width: 100%;
+      height: 8px;
+      background: var(--bg);
+      border-radius: 99px;
+      overflow: hidden;
+      margin: 6px 0;
+    }
+
+    .progress-fill {
+      height: 100%;
+      background: var(--danger);
+    }
+
+    /* 강호여지도 */
+    .map-canvas {
+      position: relative;
+      width: 100%;
+      height: 310px;
+      background: radial-gradient(circle at 55% 48%, #20272e 0%, #12161a 78%);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      overflow: hidden;
+    }
+
+    .map-node {
+      position: absolute;
+      transform: translate(-50%, -50%);
+      padding: 3px 6px;
+      border-radius: 4px;
+      background: rgba(20, 24, 29, 0.88);
+      border: 1px solid var(--border);
+      font-size: 11px;
+      text-align: center;
+      max-width: 115px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .map-node.occupied { border-color: var(--info); }
+    .map-node.player { border-color: var(--accent); color: var(--accent); font-weight: 700; z-index: 2; }
+
+    /* 표 */
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+
+    th, td {
+      text-align: left;
+      padding: 8px 6px;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+
+    th { color: var(--muted); font-weight: 600; font-size: 12px; }
+
+    /* 연대기 로그 */
+    .log-entry {
+      padding: 9px 10px;
+      border-left: 3px solid var(--border);
+      background: var(--surface-2);
+      border-radius: 0 6px 6px 0;
+    }
+
+    .log-entry.imp-3 { border-left-color: var(--accent); }
+    .log-entry.imp-2 { border-left-color: var(--jade); }
+
+    /* 상세 모달 내부 구성 */
+    .kv-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(115px, 1fr));
+      gap: 6px;
+      margin: 8px 0 12px;
+    }
+
+    .kv-item {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 7px 9px;
+    }
+
+    .round-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      margin-top: 8px;
+    }
+
+    .round-row {
+      font-size: 12px;
+      padding: 5px 8px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    /* 모달 */
+    .modal-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.72);
+      z-index: 50;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+
+    .modal-backdrop.open { display: flex; }
+
+    .modal-box {
+      width: 100%;
+      max-width: 500px;
+      max-height: 90vh;
+      overflow-y: auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+    }
+
+    .modal-box.modal-wide {
+      max-width: 680px;
+    }
+
+    .form-grid {
+      display: grid;
+      gap: 10px;
+      margin-top: 8px;
+    }
+
+    .field label {
+      display: block;
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+
+    .field input, .field select {
+      width: 100%;
+    }
+
+    .divider {
+      border: 0;
+      border-top: 1px solid var(--border);
+      margin: 14px 0;
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="top-bar">
+      <div class="brand-group">
+        <h1 class="sect-title" id="hdr-sect-name">청운초막</h1>
+        <span class="meta-line" id="hdr-world-meta">강호력 1년 봄 | 무림태동기</span>
+      </div>
+      <div class="top-actions">
+        <button class="btn-primary" data-action="next-turn">다음 분기</button>
+        <button data-action="skip-year">1년 진행</button>
+        <button data-action="skip-decade">10년 진행</button>
+        <button data-action="open-settings">설정 · 저장</button>
+      </div>
+    </header>
+
+    <section class="resource-strip" id="resource-strip"></section>
+    <div class="notice-bar" id="notice-bar"></div>
+
+    <nav class="tabs" id="main-tabs">
+      <button class="tab-btn active" data-tab="overview">문파 현황</button>
+      <button class="tab-btn" data-tab="disciples">제자 · 무공</button>
+      <button class="tab-btn" data-tab="jianghu">강호 · 인물록</button>
+      <button class="tab-btn" data-tab="chronicle">연대기</button>
+    </nav>
+
+    <main id="tab-content"></main>
+  </div>
+
+  <!-- 설정 / 저장 / 새 개파 모달 -->
+  <div class="modal-backdrop" id="settings-modal">
+    <div class="modal-box">
+      <div class="panel-head">
+        <h2 class="panel-title">설정 · 세이브 · 새 개파</h2>
+        <button class="btn-sm" data-action="close-settings">닫기</button>
+      </div>
+
+      <div class="form-grid">
+        <div class="field">
+          <label for="input-api-key">Gemini API 키 (미입력 시 오프라인 기본 문체로 동작)</label>
+          <input id="input-api-key" type="password" placeholder="AIza..." autocomplete="off" />
+        </div>
+        <div class="field">
+          <label for="select-model-mode">모델 배정 방식</label>
+          <select id="select-model-mode">
+            <option value="auto">자동 분기 (일상 Flash / 대사건·비급 진화 Pro)</option>
+            <option value="flash">항상 Flash (빠른 응답 · 저비용)</option>
+            <option value="pro">항상 Pro (최고 문체 품질)</option>
+          </select>
+        </div>
+        <div class="row">
+          <button class="btn-primary" data-action="save-api-settings">API 설정 저장</button>
+          <span class="small muted" id="api-status-text"></span>
+        </div>
+      </div>
+
+      <hr class="divider" />
+
+      <div class="panel-title" style="margin-bottom: 8px;">세이브 데이터 관리</div>
+      <div class="controls-inline" style="margin-top: 0;">
+        <button data-action="export-save">JSON 내보내기</button>
+        <button data-action="import-save-trigger">JSON 불러오기</button>
+        <input id="input-import-file" type="file" accept=".json" style="display:none;" />
+      </div>
+
+      <hr class="divider" />
+
+      <div class="panel-title" style="margin-bottom: 8px;">강호력 1년 새 문파 개창</div>
+      <form id="new-game-form" class="form-grid">
+        <div class="grid-2">
+          <div class="field">
+            <label for="ng-sect-name">문파명</label>
+            <input id="ng-sect-name" type="text" value="청운초막" required />
+          </div>
+          <div class="field">
+            <label for="ng-org-type">조직 유형</label>
+            <select id="ng-org-type">
+              <option value="문파">문파 (사제 전승)</option>
+              <option value="세가">세가 (혈연 가문)</option>
+              <option value="방파">방파 (거점·상권)</option>
+              <option value="교단">교단 (이념 결집)</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="ng-alignment">성향</label>
+            <select id="ng-alignment">
+              <option value="정파">정파</option>
+              <option value="중립">중립</option>
+              <option value="사파">사파</option>
+              <option value="마교">마교</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="ng-region">시작 거점</label>
+            <select id="ng-region">
+              <option value="reg_henan">하남</option>
+              <option value="reg_shaanxi">섬서</option>
+              <option value="reg_shandong">산동</option>
+              <option value="reg_anhui">안휘</option>
+              <option value="reg_jiangsu">강소</option>
+              <option value="reg_sichuan">사천</option>
+              <option value="reg_gansu">감숙</option>
+              <option value="reg_xiyu">서역</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="ng-family">개파조사 성씨</label>
+            <input id="ng-family" type="text" value="이" required />
+          </div>
+          <div class="field">
+            <label for="ng-given">이름</label>
+            <input id="ng-given" type="text" value="청운" required />
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="ng-art-name">개파 기초 무공명</label>
+            <input id="ng-art-name" type="text" value="청운기초검법" required />
+          </div>
+          <div class="field">
+            <label for="ng-art-cat">무공 계열</label>
+            <select id="ng-art-cat">
+              <option value="검법">검법</option>
+              <option value="도법">도법</option>
+              <option value="장법">장법</option>
+              <option value="창법">창법</option>
+              <option value="암기">암기</option>
+              <option value="심법">심법</option>
+            </select>
+          </div>
+        </div>
+        <button type="submit" class="btn-danger">현재 기록 초기화 후 새로 시작</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- 인물 상세 · 비무 결과 공용 모달 -->
+  <div class="modal-backdrop" id="detail-modal">
+    <div class="modal-box modal-wide">
+      <div class="panel-head">
+        <div>
+          <h2 class="panel-title" id="detail-modal-title">상세 정보</h2>
+          <div class="small muted" id="detail-modal-subtitle"></div>
+        </div>
+        <button class="btn-sm" data-action="close-detail">닫기</button>
+      </div>
+      <div id="detail-modal-body"></div>
+    </div>
+  </div>
+
+  <script type="module" src="./main.js"></script>
+</body>
+</html>
