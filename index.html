@@ -18,6 +18,7 @@
       --danger: #d95d5d;
       --info: #5d9bd9;
       --purple: #9e7bd9;
+      --amber: #d99b4e;
       --radius: 8px;
     }
 
@@ -80,6 +81,11 @@
       color: #96e0c7;
     }
 
+    .btn-purple {
+      border-color: var(--purple);
+      color: #d4c0f7;
+    }
+
     .btn-sm {
       padding: 4px 8px;
       font-size: 12px;
@@ -132,7 +138,7 @@
     }
 
     .app-shell {
-      max-width: 1140px;
+      max-width: 1160px;
       margin: 0 auto;
       padding: 12px 14px 48px;
     }
@@ -303,6 +309,17 @@
     .badge-danger { border-color: var(--danger); color: var(--danger); }
     .badge-info { border-color: var(--info); color: #9ec8f2; }
     .badge-purple { border-color: var(--purple); color: #cdb6f5; }
+    .badge-amber { border-color: var(--amber); color: #f0c086; }
+    .badge-con {
+      background: rgba(158, 123, 217, 0.16);
+      border-color: var(--purple);
+      color: #dfcefa;
+    }
+    .badge-con-sealed {
+      background: rgba(217, 93, 93, 0.16);
+      border-color: var(--danger);
+      color: #f5b3b3;
+    }
     .badge-genius {
       background: rgba(197, 159, 89, 0.24);
       border-color: #e6c57a;
@@ -334,6 +351,10 @@
       background: rgba(197, 159, 89, 0.08);
     }
 
+    .item-card.con-card {
+      border-color: rgba(158, 123, 217, 0.55);
+    }
+
     .row {
       display: flex;
       flex-wrap: wrap;
@@ -350,7 +371,37 @@
       margin-top: 8px;
     }
 
-    /* 이벤트 · 위기 · 대회 · 비경 · 외교 · 후계 배너 */
+    /* 배분 그룹 헤더 (태상 · 장문 · 일대 · 이대 · 삼대 · 객경) */
+    .hierarchy-group {
+      margin-bottom: 14px;
+    }
+
+    .hierarchy-group:last-child {
+      margin-bottom: 0;
+    }
+
+    .hierarchy-group-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 5px 10px;
+      margin-bottom: 7px;
+      background: rgba(197, 159, 89, 0.08);
+      border-left: 3px solid var(--accent);
+      border-radius: 0 5px 5px 0;
+      font-size: 12px;
+      font-weight: 700;
+      color: #e8cfa0;
+    }
+
+    .hierarchy-group-head.guest-head {
+      background: rgba(154, 165, 177, 0.08);
+      border-left-color: var(--muted);
+      color: var(--muted);
+    }
+
+    /* 이벤트 · 위기 · 대회 · 비경 · 외교 · 후계 · 의뢰 선택지 · 문파 사건 배너 */
     .alert-panel {
       border-color: var(--danger);
       background: rgba(217, 93, 93, 0.08);
@@ -374,6 +425,16 @@
     .succession-panel {
       border-color: var(--purple);
       background: rgba(158, 123, 217, 0.11);
+    }
+
+    .dilemma-panel {
+      border-color: var(--amber);
+      background: rgba(217, 155, 78, 0.11);
+    }
+
+    .sect-event-panel {
+      border-color: #7ea7d8;
+      background: rgba(126, 167, 216, 0.10);
     }
 
     .supreme-panel {
@@ -568,7 +629,7 @@
       vertical-align: middle;
     }
 
-    /* 표 (iOS Safari 셀 겹침 및 줄바꿈 잘림 완전 방지) */
+    /* 표 (모바일 가로 스크롤 및 셀 겹침 방지) */
     .table-wrap {
       width: 100%;
       overflow-x: auto;
@@ -619,7 +680,7 @@
     .log-entry.imp-3 { border-left-color: var(--accent); }
     .log-entry.imp-2 { border-left-color: var(--jade); }
 
-    /* 상세 모달 · AI 상세 편찬 · 관계 · 전투씬 블록 */
+    /* 상세 모달 · AI 사료 · 인연 · 깨달음 · 전투씬 */
     .kv-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(115px, 1fr));
@@ -673,12 +734,38 @@
       font-size: 13px;
     }
 
-    .rel-card, .dip-card, .move-detail-card {
+    .rel-card, .dip-card, .move-detail-card, .bond-card, .enlightenment-card {
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 5px;
       padding: 8px 10px;
       margin-top: 6px;
+    }
+
+    .enlightenment-card {
+      border-left: 3px solid var(--jade);
+      background: rgba(78, 168, 138, 0.06);
+    }
+
+    .hierarchy-tree-box {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px 12px;
+      margin: 10px 0;
+      font-size: 12px;
+    }
+
+    .hierarchy-tree-row {
+      margin-top: 5px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .hierarchy-tree-row:first-child {
+      margin-top: 0;
     }
 
     .battle-scene-box {
@@ -727,12 +814,54 @@
       gap: 6px;
     }
 
+    /* 출전 편성 모달 전용 레이아웃 */
+    .lineup-grid {
+      display: grid;
+      grid-template-columns: 1fr 1.25fr;
+      gap: 12px;
+      margin-top: 10px;
+    }
+
+    @media (max-width: 720px) {
+      .lineup-grid { grid-template-columns: 1fr; }
+    }
+
+    .lineup-slot {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px;
+      margin-bottom: 8px;
+    }
+
+    .lineup-slot:last-child {
+      margin-bottom: 0;
+    }
+
+    .lineup-slot-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 6px;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--accent);
+    }
+
+    .lineup-preview-line {
+      margin-top: 6px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      font-size: 11px;
+    }
+
     /* 모달 */
     .modal-backdrop {
       display: none;
       position: fixed;
       inset: 0;
-      background: rgba(0, 0, 0, 0.76);
+      background: rgba(0, 0, 0, 0.78);
       z-index: 50;
       flex-direction: column;
       align-items: center;
@@ -744,8 +873,8 @@
 
     .modal-box {
       width: 100%;
-      max-width: 520px;
-      max-height: 88vh;
+      max-width: 540px;
+      max-height: 89vh;
       overflow-y: auto;
       background: var(--surface);
       border: 1px solid var(--border);
@@ -755,7 +884,7 @@
     }
 
     .modal-box.modal-wide {
-      max-width: 720px;
+      max-width: 780px;
     }
 
     /* 전역 API 로딩 오버레이 + 게임 팁 */
@@ -902,7 +1031,7 @@
         <div class="field">
           <label for="select-model-mode">모델 배정 방식</label>
           <select id="select-model-mode">
-            <option value="auto">자동 분기 (일상 Flash / 대사건·전투씬·상세 편찬 Pro)</option>
+            <option value="auto">자동 분기 (일상 Flash / 대사건·전투씬·깨달음·상세 편찬 Pro)</option>
             <option value="flash">항상 Flash (빠른 응답 · 저비용)</option>
             <option value="pro">항상 Pro (최고 문체 품질)</option>
           </select>
@@ -967,6 +1096,20 @@
         </div>
       </div>
       <div id="detail-modal-body"></div>
+    </div>
+  </div>
+
+  <!-- 전투 전 출전 편성 모달 (인원 · 순서 · 주력 무공 · 상성/인연 정찰) -->
+  <div class="modal-backdrop" id="lineup-modal">
+    <div class="modal-box modal-wide">
+      <div class="panel-head">
+        <div style="min-width:0;">
+          <h2 class="panel-title" id="lineup-modal-title">출전 편성 및 전술 지정</h2>
+          <div class="small muted" id="lineup-modal-subtitle"></div>
+        </div>
+        <button class="btn-sm" data-action="close-lineup">취소</button>
+      </div>
+      <div id="lineup-modal-body"></div>
     </div>
   </div>
 
