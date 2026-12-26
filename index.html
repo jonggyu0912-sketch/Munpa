@@ -578,7 +578,7 @@
         <button class="btn-sm" data-action="close-settings">닫기</button>
       </div>
 
-      <div class="form-grid">
+           <div class="form-grid">
         <div class="field">
           <label for="input-api-key">Gemini API 키 (미입력 시 오프라인 기본 문체로 동작)</label>
           <input id="input-api-key" type="password" placeholder="AIza..." autocomplete="off" />
@@ -591,6 +591,25 @@
             <option value="pro">항상 Pro (최고 문체 품질)</option>
           </select>
         </div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="input-flash-model">Flash 모델 ID</label>
+            <input id="input-flash-model" type="text" list="available-models-list" placeholder="gemini-2.5-flash" />
+          </div>
+          <div class="field">
+            <label for="input-pro-model">Pro 모델 ID</label>
+            <input id="input-pro-model" type="text" list="available-models-list" placeholder="gemini-2.5-pro" />
+          </div>
+        </div>
+        <datalist id="available-models-list"></datalist>
+        <div class="row">
+          <div class="controls-inline" style="margin-top:0;">
+            <button class="btn-primary" data-action="save-api-settings">API 설정 저장</button>
+            <button data-action="fetch-models">최신 모델 자동 조회</button>
+          </div>
+          <span class="small muted" id="api-status-text"></span>
+        </div>
+      </div>
         <div class="row">
           <button class="btn-primary" data-action="save-api-settings">API 설정 저장</button>
           <span class="small muted" id="api-status-text"></span>
