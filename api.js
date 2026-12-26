@@ -50,12 +50,30 @@ const PRO_EVENT_TYPES = new Set([
   "crisis_defeat",
   "natural_realm_ascended",
   "supreme_sect_acclaimed",
-  "supreme_sect_expired"
+  "supreme_sect_expired",
+  "art_created"
 ]);
 
 let memoryApiKey = "";
-let memoryPreset = "auto"; // "auto" | "flash" | "pro"
+let memoryPreset = "auto";
 let memoryModels = { ...DEFAULT_MODEL_IDS };
+
+// 전역 API 로딩 오버레이 훅
+let loadingHandler = null;
+let activeRequestCount = 0;
+
+export function setApiLoadingHandler(fn) {
+  loadingHandler = typeof fn === "function" ? fn : null;
+}
+
+function notifyLoading(isLoading, label = "", model = "") {
+  if (!loadingHandler) return;
+  try {
+    loadingHandler({ isLoading, label, model, activeCount: activeRequestCount });
+  } catch {
+    // ignore UI callback errors
+  }
+}
 
 // =========================================================
 // 1. API 키 · 모델 모드 · 커스텀 모델 ID 관리
@@ -203,23 +221,27 @@ export async function fetchAvailableModels(keyOverride = null) {
 }
 
 // =========================================================
-// 2. Gemini REST JSON 호출 코어 (타임아웃 · 404 폴백 · 파싱 방어)
+// 2. Gemini REST JSON 호출 코어 (전역 로딩 훅 · 404 폴백 · 타임아웃)
 // =========================================================
 async function callGeminiJSON({
   prompt,
   modelTier = "flash",
   temperature = 0.75,
-  timeoutMs = 20000,
+  timeoutMs = 24000,
+  loadingLabel = "사관이 기록을 편찬하고 있습니다",
   overrideModel = null,
   allowFallback = true
 }) {
   const apiKey = getApiKey();
   if (!apiKey) {
-    return { ok: false, skipped: true, reason: "API 키가 설정되지 않아 기본 로그를 유지합니다." };
+    return { ok: false, skipped: true, reason: "API 키가 설정되지 않아 기본 기록을 유지합니다." };
   }
 
   const model = overrideModel || resolveModel(modelTier);
   const url = `${API_BASE}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+  activeRequestCount += 1;
+  notifyLoading(true, loadingLabel, model);
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -241,11 +263,13 @@ async function callGeminiJSON({
 
     if (res.status === 404 && allowFallback && model !== FALLBACK_MODEL) {
       clearTimeout(timer);
+      activeRequestCount = Math.max(0, activeRequestCount - 1);
       return callGeminiJSON({
         prompt,
         modelTier,
         temperature,
         timeoutMs,
+        loadingLabel,
         overrideModel: FALLBACK_MODEL,
         allowFallback: false
       });
@@ -270,6 +294,10 @@ async function callGeminiJSON({
     return { ok: false, reason: msg };
   } finally {
     clearTimeout(timer);
+    activeRequestCount = Math.max(0, activeRequestCount - 1);
+    if (activeRequestCount === 0) {
+      notifyLoading(false, "", "");
+    }
   }
 }
 
@@ -322,10 +350,12 @@ function summarizeChar(state, charId) {
     name: `${c.familyName || ""}${c.givenName || ""}`,
     title: c.title,
     age: getAge(state, c),
+    status: c.status,
     role: c.role,
     origin: c.origin,
     realm: REALM_NAMES[c.realm?.rankIndex ?? 0] || "삼류",
     isCenturyGenius: isCenturyGeniusChar(c),
+    stats: { physique: c.stats?.physique, insight: c.stats?.insight, mind: c.stats?.mind },
     traits: c.traits || []
   };
 }
@@ -358,7 +388,11 @@ function summarizeArt(state, artId) {
     category: a.category,
     realm: REALM_NAMES[a.rankIndex ?? 0] || "삼류",
     generation: a.evolution?.generation ?? 1,
-    keywords: a.evolution?.keywords || []
+    keywords: a.evolution?.keywords || [],
+    powerCoef: a.combat?.powerCoef,
+    counterTags: a.combat?.counterTags || [],
+    weakTags: a.combat?.weakTags || [],
+    moves: a.lore?.moves || []
   };
 }
 
@@ -415,7 +449,8 @@ export async function enrichEventsWithAI(state, events, options = {}) {
   const result = await callGeminiJSON({
     prompt,
     modelTier: options.modelTier || (needsPro ? "pro" : "flash"),
-    temperature: 0.75
+    temperature: 0.75,
+    loadingLabel: `대사건 ${targets.length}건을 연대기에 기록 중입니다`
   });
 
   if (!result.ok) return result;
@@ -481,15 +516,7 @@ export async function enrichEvolvedArtWithAI(state, newArt, log = null, options 
     sect,
     creator,
     parentArt,
-    evolvedArt: {
-      category: newArt.category,
-      realm: REALM_NAMES[newArt.rankIndex] || "일류",
-      generation: newArt.evolution?.generation || 2,
-      keywords: newArt.evolution?.keywords || [],
-      powerCoef: newArt.combat?.powerCoef,
-      counterTags: newArt.combat?.counterTags || [],
-      weakTags: newArt.combat?.weakTags || []
-    }
+    evolvedArt: summarizeArt(state, newArt.id)
   };
 
   const prompt = [
@@ -509,13 +536,60 @@ export async function enrichEvolvedArtWithAI(state, newArt, log = null, options 
   const result = await callGeminiJSON({
     prompt,
     modelTier: options.modelTier || "pro",
-    temperature: 0.85
+    temperature: 0.85,
+    loadingLabel: "개량 진화 비급의 명칭과 초식을 편찬 중입니다"
   });
 
   if (!result.ok) return result;
+  return applyArtEnrichment(state, newArt.id, log, result.data, result.model);
+}
 
-  const { name, summary, moves, narrative } = result.data || {};
-  const artRef = state.martialArts[newArt.id];
+// =========================================================
+// 5-B. 백지 신규 창안 비급 작명 · 초식 · 해설 생성
+// =========================================================
+export async function enrichCreatedArtWithAI(state, newArt, log = null, options = {}) {
+  if (!newArt || !state.martialArts?.[newArt.id]) {
+    return { ok: false, reason: "대상 비급 데이터를 찾을 수 없습니다." };
+  }
+
+  const creator = summarizeChar(state, newArt.creatorId);
+  const sect = summarizeSect(state, newArt.originSectId);
+
+  const payload = {
+    worldContext: summarizeWorld(state),
+    sect,
+    creator,
+    createdArt: summarizeArt(state, newArt.id)
+  };
+
+  const prompt = [
+    "고수가 기존 무공에 의존하지 않고 백지에서 완전히 독자적인 1세대 원전 무공을 창안했다.",
+    "작성 규칙:",
+    "- name: keywords와 category, 창안자의 성향, 이 차원의 분위기가 녹아든 독창적 비급명(3~8자).",
+    "- summary: 이 무공이 어떤 깨달음과 운용 원리에서 탄생했는지, 실전 강점(counterTags)을 담아 2문장으로 작성.",
+    "- moves: 대표 초식명 3~4개 배열(순수 초식명만 3~7자).",
+    "- narrative: 이 독자 무공의 창안을 알리는 연대기 1~2문장(연호·연도·계절, 문파, 창안자, 새 비급명 포함).",
+    "- 출력 JSON 형식:",
+    '  { "name": "비급명", "summary": "해설 2문장", "moves": ["초식1", "초식2", "초식3"], "narrative": "연대기 기록" }',
+    "",
+    "입력 데이터:",
+    JSON.stringify(payload)
+  ].join("\n");
+
+  const result = await callGeminiJSON({
+    prompt,
+    modelTier: options.modelTier || "pro",
+    temperature: 0.9,
+    loadingLabel: "신규 창안 무공의 비급서를 집필 중입니다"
+  });
+
+  if (!result.ok) return result;
+  return applyArtEnrichment(state, newArt.id, log, result.data, result.model);
+}
+
+function applyArtEnrichment(state, artId, log, data, model) {
+  const { name, summary, moves, narrative } = data || {};
+  const artRef = state.martialArts[artId];
 
   if (typeof name === "string" && name.trim().length >= 2 && name.trim().length <= 16) {
     artRef.name = name.trim();
@@ -533,7 +607,7 @@ export async function enrichEvolvedArtWithAI(state, newArt, log = null, options 
     log.narrative = narrative.trim();
   }
 
-  return { ok: true, art: artRef, log, model: result.model };
+  return { ok: true, art: artRef, log, model };
 }
 
 // =========================================================
@@ -587,7 +661,8 @@ export async function enrichSectMatchWithAI(state, matchResult, options = {}) {
   const result = await callGeminiJSON({
     prompt,
     modelTier: options.modelTier || "pro",
-    temperature: 0.75
+    temperature: 0.75,
+    loadingLabel: "비무 대전의 공방 서사를 기록 중입니다"
   });
 
   if (!result.ok) return result;
@@ -682,9 +757,180 @@ export async function generateAlternateWorldWithAI(options = {}) {
     prompt,
     modelTier: options.modelTier || "pro",
     temperature: 0.95,
-    timeoutMs: 45000
+    timeoutMs: 45000,
+    loadingLabel: "새로운 차원의 무림과 1세대 고수들을 창조 중입니다"
   });
 
   if (!result.ok) return result;
   return { ok: true, blueprint: result.data, model: result.model };
+}
+
+// =========================================================
+// 8. 버튼 호출(On-Demand) 초상세 편찬 3종 (영구 캐싱)
+// =========================================================
+export async function generateSectDetailWithAI(state, sectId) {
+  const s = state.sects?.[sectId];
+  if (!s) return { ok: false, reason: "대상 문파를 찾을 수 없습니다." };
+
+  const founder = s.lineage?.founderId ? summarizeChar(state, s.lineage.founderId) : null;
+  const leader = s.leaderId ? summarizeChar(state, s.leaderId) : null;
+  const arts = (s.ownedArtIds || []).map((id) => summarizeArt(state, id)).filter(Boolean);
+
+  const payload = {
+    worldContext: summarizeWorld(state),
+    sect: summarizeSect(state, sectId),
+    founder,
+    leader,
+    arts
+  };
+
+  const prompt = [
+    "아래 이차원 무림의 세력(문파·혈족·결사·교단)에 대한 깊이 있는 설정집(사료)을 편찬하라.",
+    "입력된 거점, 성향, 개파조사, 소장 무공과 모순되지 않게 구체적으로 묘사할 것.",
+    "출력 JSON 형식:",
+    JSON.stringify({
+      motto: "문파의 핵심 기풍·가훈 1문장",
+      sanctuary: "본산(산문·저택·거점)의 지형과 건축 분위기 묘사 2~3문장",
+      emblem: "문파를 상징하는 문양·깃발·복식 특징 1~2문장",
+      rules: ["문규/계율 1", "문규/계율 2", "문규/계율 3"],
+      originStory: "개창 당시의 비화와 세력이 뿌리내린 배경 2~3문장",
+      reputationNote: "강호인들이 이 세력을 평가하는 시선과 소문 1~2문장"
+    }),
+    "",
+    "입력 데이터:",
+    JSON.stringify(payload)
+  ].join("\n");
+
+  const result = await callGeminiJSON({
+    prompt,
+    modelTier: "pro",
+    temperature: 0.85,
+    loadingLabel: `'${s.name}'의 문파 사료를 상세 편찬 중입니다`
+  });
+
+  if (!result.ok) return result;
+
+  s.detailedLore = {
+    motto: String(result.data?.motto || "").trim(),
+    sanctuary: String(result.data?.sanctuary || "").trim(),
+    emblem: String(result.data?.emblem || "").trim(),
+    rules: Array.isArray(result.data?.rules) ? result.data.rules.map((r) => String(r || "").trim()).filter(Boolean).slice(0, 4) : [],
+    originStory: String(result.data?.originStory || "").trim(),
+    reputationNote: String(result.data?.reputationNote || "").trim(),
+    generatedAtYear: state.meta.worldYear
+  };
+
+  return { ok: true, detailedLore: s.detailedLore, model: result.model };
+}
+
+export async function generateCharacterDetailWithAI(state, charId) {
+  const c = state.characters?.[charId];
+  if (!c) return { ok: false, reason: "대상 인물을 찾을 수 없습니다." };
+
+  const sect = c.sectId ? summarizeSect(state, c.sectId) : null;
+  const arts = Object.keys(c.learnedArts || {}).map((id) => summarizeArt(state, id)).filter(Boolean);
+
+  const payload = {
+    worldContext: summarizeWorld(state),
+    character: summarizeChar(state, charId),
+    sect,
+    arts
+  };
+
+  const prompt = [
+    "아래 이차원 무림 인물의 열전(인물지)을 상세하게 편찬하라.",
+    "나이, 경지, 능력치, 특성, 습득 무공, 소속을 바탕으로 입체적인 인간상을 그릴 것.",
+    "출력 JSON 형식:",
+    JSON.stringify({
+      appearance: "외모, 체격, 눈빛, 주로 걸치는 복식과 병기 묘사 2문장",
+      temperament: "평소 말투, 기질, 사람들을 대하는 태도 2문장",
+      martialPhilosophy: "무공을 대하는 철학과 전투 시 즐겨 쓰는 스타일 2문장",
+      anecdote: "강호에 회자되거나 문파 내에 전해지는 대표 일화 2~3문장",
+      flaw: "이 인물이 지닌 인간적 결함이나 약점 1~2문장"
+    }),
+    "",
+    "입력 데이터:",
+    JSON.stringify(payload)
+  ].join("\n");
+
+  const result = await callGeminiJSON({
+    prompt,
+    modelTier: "pro",
+    temperature: 0.85,
+    loadingLabel: `'${c.familyName}${c.givenName}'의 인물 열전을 상세 편찬 중입니다`
+  });
+
+  if (!result.ok) return result;
+
+  c.detailedLore = {
+    appearance: String(result.data?.appearance || "").trim(),
+    temperament: String(result.data?.temperament || "").trim(),
+    martialPhilosophy: String(result.data?.martialPhilosophy || "").trim(),
+    anecdote: String(result.data?.anecdote || "").trim(),
+    flaw: String(result.data?.flaw || "").trim(),
+    generatedAtYear: state.meta.worldYear
+  };
+
+  return { ok: true, detailedLore: c.detailedLore, model: result.model };
+}
+
+export async function generateArtDetailWithAI(state, artId) {
+  const a = state.martialArts?.[artId];
+  if (!a) return { ok: false, reason: "대상 무공을 찾을 수 없습니다." };
+
+  const creator = a.creatorId ? summarizeChar(state, a.creatorId) : null;
+  const sect = a.originSectId ? summarizeSect(state, a.originSectId) : null;
+  const parent = a.evolution?.parentArtId ? summarizeArt(state, a.evolution.parentArtId) : null;
+
+  const payload = {
+    worldContext: summarizeWorld(state),
+    art: summarizeArt(state, artId),
+    creator,
+    sect,
+    parentArt: parent
+  };
+
+  const prompt = [
+    "아래 무공 비급의 심층 무학 해설서를 편찬하라.",
+    "입력된 초식명(moves), 계열, 상성(counterTags/weakTags), 창안자 정보를 충실히 반영할 것.",
+    "출력 JSON 형식:",
+    JSON.stringify({
+      qiPrinciple: "내공 운용(운기조식)과 발경 원리 2~3문장",
+      moveDetails: [
+        { name: "초식명", motion: "동작과 검로/권로 묘사 1~2문장", effect: "실전 위력과 전술적 용도 1문장" }
+      ],
+      weaknessAndCounter: "이 무공의 취약점(weakTags 반영)과 고수들이 파훼를 시도하는 방식 2문장",
+      legacyNote: "수련 시 주의할 점(주화입마 위험 등)과 비급의 무림사적 가치 1~2문장"
+    }),
+    "",
+    "입력 데이터:",
+    JSON.stringify(payload)
+  ].join("\n");
+
+  const result = await callGeminiJSON({
+    prompt,
+    modelTier: "pro",
+    temperature: 0.85,
+    loadingLabel: `'${a.name}'의 심층 무학 해설서를 편찬 중입니다`
+  });
+
+  if (!result.ok) return result;
+
+  const rawMoves = Array.isArray(result.data?.moveDetails) ? result.data.moveDetails : [];
+  a.detailedLore = {
+    qiPrinciple: String(result.data?.qiPrinciple || "").trim(),
+    moveDetails: rawMoves
+      .filter((m) => m && m.name)
+      .slice(0, 4)
+      .map((m) => ({
+        name: String(m.name).trim(),
+        motion: String(m.motion || "").trim(),
+        effect: String(m.effect || "").trim()
+      })),
+    weaknessAndCounter: String(result.data?.weaknessAndCounter || "").trim(),
+    legacyNote: String(result.data?.legacyNote || "").trim(),
+    generatedAtYear: state.meta.worldYear
+  };
+
+  return { ok: true, detailedLore: a.detailedLore, model: result.model };
 }
