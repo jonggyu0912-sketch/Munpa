@@ -10,7 +10,6 @@ export const DEFAULT_MODEL_IDS = {
   pro: "gemini-2.5-pro"
 };
 
-// 하위 호환용 참조
 export const MODEL_PRESETS = { ...DEFAULT_MODEL_IDS };
 
 const FALLBACK_MODEL = "gemini-2.5-flash";
@@ -27,10 +26,9 @@ const TIER_NAMES = ["초막", "지방문관", "일대명문", "대문파", "천�
 const API_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
 
 const SYSTEM_INSTRUCTION = [
-  "너는 정통 무협 연대기 사관이자 비급 편찬가다.",
-  "반드시 입력된 JSON의 연도(강호력), 시대명, 현재 연도 경지 상한, 인물, 문파, 승패 및 수치 결과를 100% 사실로 고정하고 서술한다.",
-  "입력 데이터에 없는 기존 무협 고유명사(소림, 무당, 화산, 남궁세가, 마교 등)를 임의로 등장시키지 마라.",
-  "특히 '무림태동기'에는 거대 명문이나 구파일방이 아직 존재하지 않는 거친 개척기 분위기를 유지하라.",
+  "너는 완전히 독창적인 이차원 무림의 연대기 사관이자 세계 창조가다.",
+  "반드시 입력된 JSON의 차원명, 연호, 연도, 경지 상한, 인물, 문파, 승패 결과를 100% 사실로 고정하고 서술한다.",
+  "기존 한국·중국 전통 무협의 고유명사와 클리셰(구파일방, 오대세가, 세외오궁, 소림, 무당, 화산, 아미, 개방, 남궁, 당가, 모용, 제갈, 팽가, 황보, 천마신교, 혈교, 무림맹, 사파련, 하남·섬서·산동·사천·서역 등 현실 지명)를 절대 사용하지 마라.",
   "불세출의 천재 출현, 700년 만의 자연경 대종사 탄생, 천하제일문파 추대 사건은 그 희소성과 역사적 무게가 드러나도록 장중하게 기록하라.",
   "이모지, 현대적 유행어, 게임 시스템 용어(HP, 버프, 레벨, 티어 등)를 절대 쓰지 말고 간결하고 묵직한 한국어 무협 문체로 작성하라.",
   "반드시 요청한 JSON 스키마 형식으로만 응답하라."
@@ -153,8 +151,12 @@ function scoreModelCandidate(id) {
 
 export function pickRecommendedModels(modelList) {
   const ids = (modelList || []).map((m) => m.id);
-  const flashPool = ids.filter((id) => /flash/i.test(id)).sort((a, b) => scoreModelCandidate(b) - scoreModelCandidate(a));
-  const proPool = ids.filter((id) => /pro/i.test(id)).sort((a, b) => scoreModelCandidate(b) - scoreModelCandidate(a));
+  const flashPool = ids
+    .filter((id) => /flash/i.test(id))
+    .sort((a, b) => scoreModelCandidate(b) - scoreModelCandidate(a));
+  const proPool = ids
+    .filter((id) => /pro/i.test(id))
+    .sort((a, b) => scoreModelCandidate(b) - scoreModelCandidate(a));
 
   return {
     flash: flashPool[0] || DEFAULT_MODEL_IDS.flash,
@@ -181,11 +183,11 @@ export async function fetchAvailableModels(keyOverride = null) {
       .filter((m) => {
         const id = String(m.name || "").replace(/^models\//, "");
         const methods = m.supportedGenerationMethods || [];
-        const isTextGemini =
+        return (
           id.startsWith("gemini-") &&
           methods.includes("generateContent") &&
-          !/(image|tts|audio|live|embedding|vision|robotics|computer-use|aqa)/i.test(id);
-        return isTextGemini;
+          !/(image|tts|audio|live|embedding|vision|robotics|computer-use|aqa)/i.test(id)
+        );
       })
       .map((m) => ({
         id: String(m.name).replace(/^models\//, ""),
@@ -207,7 +209,7 @@ async function callGeminiJSON({
   prompt,
   modelTier = "flash",
   temperature = 0.75,
-  timeoutMs = 18000,
+  timeoutMs = 20000,
   overrideModel = null,
   allowFallback = true
 }) {
@@ -237,7 +239,6 @@ async function callGeminiJSON({
       })
     });
 
-    // 선택한 모델이 종료(404)되었을 경우 안전 기본 모델로 1회 자동 재시도
     if (res.status === 404 && allowFallback && model !== FALLBACK_MODEL) {
       clearTimeout(timer);
       return callGeminiJSON({
@@ -298,8 +299,12 @@ function summarizeWorld(state, excludeIds = new Set()) {
   const year = state.meta?.worldYear || 1;
   const capInfo = getYearRealmCapInfo(year);
   const sup = state.world?.supremeSect?.active ? state.world.supremeSect : null;
+  const dim = state.world?.dimension;
 
   return {
+    dimensionName: dim?.name || "이차원 무림",
+    dimensionConcept: dim?.concept || "",
+    calendarName: dim?.calendarName || "신력",
     year,
     season: SEASONS[state.meta?.season] || "",
     era: state.world?.era?.name || "무림태동기",
@@ -328,13 +333,14 @@ function summarizeChar(state, charId) {
 function summarizeSect(state, sectId) {
   const s = state.sects?.[sectId];
   if (!s) return null;
-  const regionName = state.world?.regions?.[s.regionId]?.name || "중원";
+  const regionName = state.world?.regions?.[s.regionId]?.name || "중주";
   const isSupreme = Boolean(state.world?.supremeSect?.active && state.world.supremeSect.sectId === s.id);
+  const dim = state.world?.dimension;
   return {
     id: s.id,
     name: s.name,
-    orgType: s.orgType,
-    alignment: s.alignment,
+    orgType: dim?.orgLabels?.[s.orgType] || s.orgType,
+    alignment: dim?.alignmentLabels?.[s.alignment] || s.alignment,
     region: regionName,
     tierName: TIER_NAMES[s.tier] || "초막",
     isSupremeSect: isSupreme,
@@ -357,10 +363,11 @@ function summarizeArt(state, artId) {
 }
 
 function getRecentMajorHistory(state, excludeIds = new Set()) {
+  const cal = state.world?.dimension?.calendarName || "신력";
   return (state.chronicle || [])
     .filter((log) => log.importance >= 3 && !excludeIds.has(log.id))
     .slice(-3)
-    .map((log) => `[강호력 ${log.year}년 ${SEASONS[log.season] || ""}] ${log.narrative}`);
+    .map((log) => `[${cal} ${log.year}년 ${SEASONS[log.season] || ""}] ${log.narrative}`);
 }
 
 // =========================================================
@@ -372,6 +379,7 @@ export async function enrichEventsWithAI(state, events, options = {}) {
 
   const allowRename = Boolean(options.allowRename);
   const excludeIds = new Set(targets.map((e) => e.id));
+  const cal = state.world?.dimension?.calendarName || "신력";
 
   const payload = {
     worldContext: summarizeWorld(state, excludeIds),
@@ -387,14 +395,14 @@ export async function enrichEventsWithAI(state, events, options = {}) {
   };
 
   const renameGuide = allowRename
-    ? `- type이 "sect_founded"인 경우, 지역과 창시자 특성에 어울리는 자연스러운 문파·세가·방파명 1개를 refinedSectName에 제안할 수 있다(세가라면 창시자 성씨를 유지하고 기존 세력명과 겹치지 않게 할 것).`
-    : `- 문파명과 인물명은 입력된 그대로 유지하고 refinedSectName은 null로 두어라.`;
+    ? `- type이 "sect_founded"인 경우, 이 차원의 분위기와 창시자 특성에 어울리는 독창적 세력명 1개를 refinedSectName에 제안할 수 있다(혈족/세가라면 창시자 성씨를 유지하고 기존 세력명과 겹치지 않게 할 것).`
+    : `- 세력명과 인물명은 입력된 그대로 유지하고 refinedSectName은 null로 두어라.`;
 
   const prompt = [
-    "아래 강호 연대기 사건들을 정통 무협 사서(史書) 문체로 다듬어라.",
+    "아래 이차원 무림 연대기 사건들을 정통 무협 사서(史書) 문체로 다듬어라.",
     "작성 규칙:",
     "- 각 사건의 narrative는 2~3문장(110~190자 내외)으로 간결하고 현장감 있게 작성한다.",
-    "- 반드시 '강호력 N년 계절' 시점과 입력된 인물·문파·결과를 정확히 반영한다.",
+    `- 반드시 '${cal} N년 계절' 시점과 입력된 인물·세력·결과를 정확히 반영한다.`,
     renameGuide,
     "- 출력 JSON 형식:",
     '  { "items": [ { "id": "이벤트ID", "narrative": "서사 문장", "refinedSectName": null } ] }',
@@ -485,12 +493,12 @@ export async function enrichEvolvedArtWithAI(state, newArt, log = null, options 
   };
 
   const prompt = [
-    "문파의 고수가 기존 무공을 개량·진화시켜 창안한 신규 무공 비급의 설정을 작성하라.",
+    "고수가 기존 무공을 개량·진화시켜 창안한 신규 무공 비급의 설정을 작성하라.",
     "작성 규칙:",
-    "- name: keywords와 category, 문파 기풍이 자연스럽게 녹아든 한자식 무협 비급명(3~8자).",
+    "- name: keywords와 category, 차원의 기풍이 자연스럽게 녹아든 독창적 무협 비급명(3~8자).",
     "- summary: 원본 무공(parentArt)의 어떤 한계를 어떻게 극복했는지, counterTags에 강하고 weakTags에 주의해야 하는 실전 특징을 담아 2문장으로 작성.",
     "- moves: 해당 경지와 계열에 어울리는 대표 초식명 3~4개 배열(부연 설명 없이 순수 초식명만 3~7자).",
-    "- narrative: 이 비급의 창안을 알리는 강호 연대기 1~2문장(강호력 연도와 계절, 창안자, 새 비급명 포함).",
+    "- narrative: 이 비급의 창안을 알리는 연대기 1~2문장(연호·연도·계절, 창안자, 새 비급명 포함).",
     "- 출력 JSON 형식:",
     '  { "name": "비급명", "summary": "해설 2문장", "moves": ["초식1", "초식2", "초식3"], "narrative": "연대기 기록" }',
     "",
@@ -564,9 +572,9 @@ export async function enrichSectMatchWithAI(state, matchResult, options = {}) {
   };
 
   const prompt = [
-    "아래 문파 비무 결과를 바탕으로 강호 연대기에 남길 비무 기록을 작성하라.",
+    "아래 세력 비무 결과를 바탕으로 연대기에 남길 비무 기록을 작성하라.",
     "작성 규칙:",
-    "- 입력된 각 대전의 승자, 사용 무공, 상성 우위(matchupNotes), 최종 승리 문파를 절대 왜곡하지 마라.",
+    "- 입력된 각 대전의 승자, 사용 무공, 상성 우위(matchupNotes), 최종 승리 세력을 절대 왜곡하지 마라.",
     "- narrative: 전체 비무의 결정적 승부처와 승패를 3문장(160~240자)의 정통 무협 문체로 작성.",
     "- highlight: 가장 치열했던 한 장면을 1문장(50자 내외)으로 요약.",
     "- 출력 JSON 형식:",
@@ -592,4 +600,91 @@ export async function enrichSectMatchWithAI(state, matchResult, options = {}) {
   }
 
   return { ok: true, log: matchResult.log, model: result.model };
+}
+
+// =========================================================
+// 7. 새 게임 시작 시 이차원 무림 전체 청사진 창조 (API)
+// =========================================================
+export async function generateAlternateWorldWithAI(options = {}) {
+  const themeHint = String(options.themeHint || "").trim();
+  const seedNonce = Math.floor(Math.random() * 1000000);
+
+  const prompt = [
+    "완전히 새로운 다른 차원의 무림 세계관과 초기 플레이어 문파, 1세대 재야 무인 15명을 JSON으로 창조하라.",
+    themeHint
+      ? `사용자 차원 컨셉 키워드: "${themeHint}" (이 분위기를 세계관·지명·문파·무공에 강하게 반영할 것)`
+      : `차원 분위기: 완전 랜덤 (시드 ${seedNonce} — 기존 중원 대륙이 아닌 독창적 지형·기후·문화권의 무림을 임의로 고안할 것)`,
+    "절대 금지어: 구파일방, 오대세가, 세외오궁, 소림, 무당, 화산, 아미, 개방, 남궁, 당가, 모용, 제갈, 팽가, 황보, 천마신교, 혈교, 무림맹, 하남, 섬서, 산동, 사천, 서역.",
+    "규칙:",
+    "- playerSect.orgType은 반드시 '문파', '세가', '방파', '교단' 중 하나를 무작위 선택한다.",
+    "- playerSect.alignment는 반드시 '정파', '중립', '사파', '마교' 중 하나를 무작위 선택한다.",
+    "- 무공 category는 반드시 '검법', '도법', '창법', '장법', '수법', '암기', '보법', '심법' 중 하나를 선택한다.",
+    "- regions는 이 차원만의 고유 지명 14개 배열(각 2~4글자).",
+    "- wanderers는 정확히 15명 배열(성씨와 이름이 겹치지 않게 다양하고 독창적으로 작성).",
+    "- orderTemplates는 이 차원에서 훗날 성립할 명문 집단 호칭(기존 구파일방/오대세가 금지).",
+    "- crisisTemplates는 이 차원만의 대형 위기명, 적대 교단명, 연합명(기존 마교 대두/정사대전/혈마신교 금지).",
+    "- namingPool은 향후 1,000년간 태어날 NPC들을 위한 이 차원 특유의 성씨·이름글자·문파접두어·핵심어 풀.",
+    "- 출력 JSON 스키마:",
+    JSON.stringify({
+      dimension: {
+        name: "이차원 무림명(4~8자)",
+        concept: "이 차원의 핵심 분위기 1문장(45자 내외)",
+        calendarName: "연호(예: 적월력, 3~4자)",
+        alignmentLabels: { 정파: "고유명", 중립: "고유명", 사파: "고유명", 마교: "고유명" },
+        orgLabels: { 문파: "고유명", 세가: "고유명", 방파: "고유명", 교단: "고유명" }
+      },
+      regions: ["지명1", "...14개"],
+      orderTemplates: {
+        clanTier1: "소규모 가문연합 호칭",
+        clanTier2: "대규모 가문연합 호칭",
+        clanElevationSuffix: "격상 접미사(2자)",
+        sectTier1: "소규모 문파연합 호칭",
+        sectTier2: "최상위 천하질서 호칭"
+      },
+      crisisTemplates: {
+        demonicRiseTitle: "이단 위기명",
+        demonicCultName: "적대 교단명",
+        demonicBossFamily: "성(1~2자)",
+        demonicBossGiven: "이름(1~2자)",
+        demonicBossTitle: "수장 별호",
+        demonicArtName: "적대 절학명",
+        allianceName: "방어 연합명",
+        factionWarTitle: "진영 대전명",
+        orthodoxLeagueName: "질서측 동맹명",
+        unorthodoxLeagueName: "변혁측 동맹명"
+      },
+      namingPool: {
+        clanSurnames: ["성씨 10개"],
+        commonSurnames: ["성씨 10개"],
+        givenSyllables: ["이름 한 글자 14개"],
+        sectPrefixes: ["접두 1글자 10개"],
+        sectCores: ["핵심 1글자 10개"]
+      },
+      playerSect: {
+        name: "플레이어 시작 문파명",
+        orgType: "문파|세가|방파|교단",
+        alignment: "정파|중립|사파|마교",
+        founder: { familyName: "성", givenName: "이름", traits: ["특성1", "특성2"] },
+        starterArt: { name: "초기 무공명", category: "검법 등", summary: "해설 1~2문장", moves: ["초식1", "초식2", "초식3"] },
+        disciples: [
+          { familyName: "성", givenName: "이름", traits: ["특성"] },
+          { familyName: "성", givenName: "이름", traits: ["특성"] }
+        ]
+      },
+      wanderers: [
+        { familyName: "성", givenName: "이름", traits: ["특성1", "특성2"], artName: "무공명", artCategory: "검법 등", artSummary: "짧은 해설 1문장" }
+      ],
+      openingNarrative: "개막 연대기 2문장(이 차원의 분위기와 플레이어 개파조사·문파명 포함)"
+    })
+  ].join("\n");
+
+  const result = await callGeminiJSON({
+    prompt,
+    modelTier: options.modelTier || "pro",
+    temperature: 0.95,
+    timeoutMs: 45000
+  });
+
+  if (!result.ok) return result;
+  return { ok: true, blueprint: result.data, model: result.model };
 }
