@@ -17,6 +17,7 @@
       --jade: #4ea88a;
       --danger: #d95d5d;
       --info: #5d9bd9;
+      --purple: #9e7bd9;
       --radius: 8px;
     }
 
@@ -28,7 +29,7 @@
       color: var(--text);
       font-family: "Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
       font-size: 14px;
-      line-height: 1.5;
+      line-height: 1.55;
     }
 
     button, input, select {
@@ -72,6 +73,11 @@
     .btn-danger {
       border-color: var(--danger);
       color: #f4a4a4;
+    }
+
+    .btn-jade {
+      border-color: var(--jade);
+      color: #96e0c7;
     }
 
     .btn-sm {
@@ -126,7 +132,7 @@
     }
 
     .app-shell {
-      max-width: 1120px;
+      max-width: 1140px;
       margin: 0 auto;
       padding: 12px 14px 48px;
     }
@@ -179,7 +185,7 @@
 
     .resource-strip {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
       gap: 8px;
       margin-bottom: 12px;
     }
@@ -296,6 +302,7 @@
     .badge-jade { border-color: var(--jade); color: var(--jade); }
     .badge-danger { border-color: var(--danger); color: var(--danger); }
     .badge-info { border-color: var(--info); color: #9ec8f2; }
+    .badge-purple { border-color: var(--purple); color: #cdb6f5; }
     .badge-genius {
       background: rgba(197, 159, 89, 0.24);
       border-color: #e6c57a;
@@ -343,7 +350,7 @@
       margin-top: 8px;
     }
 
-    /* 위기 / 대회 / 천하제일문파 / 위상 심사 배너 */
+    /* 이벤트 · 위기 · 대회 · 비경 · 외교 · 후계 배너 */
     .alert-panel {
       border-color: var(--danger);
       background: rgba(217, 93, 93, 0.08);
@@ -352,6 +359,21 @@
     .tourney-panel {
       border-color: var(--accent);
       background: rgba(197, 159, 89, 0.08);
+    }
+
+    .secret-panel {
+      border-color: var(--jade);
+      background: rgba(78, 168, 138, 0.09);
+    }
+
+    .dip-panel {
+      border-color: var(--info);
+      background: rgba(93, 155, 217, 0.09);
+    }
+
+    .succession-panel {
+      border-color: var(--purple);
+      background: rgba(158, 123, 217, 0.11);
     }
 
     .supreme-panel {
@@ -367,7 +389,7 @@
 
     .req-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
       gap: 8px;
       margin-top: 10px;
     }
@@ -427,11 +449,11 @@
       background: var(--danger);
     }
 
-    /* SVG 고지도형 강호여지도 */
+    /* SVG 고지도형 강호여지도 + 외교선 + 유적 마커 */
     .map-canvas {
       position: relative;
       width: 100%;
-      height: 360px;
+      height: 380px;
       background: radial-gradient(circle at 52% 48%, #22231e 0%, #14171a 78%);
       border: 1px solid #3c3a32;
       border-radius: 6px;
@@ -456,6 +478,20 @@
       pointer-events: none;
       text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
       white-space: nowrap;
+    }
+
+    .map-ruin-marker {
+      position: absolute;
+      transform: translate(-50%, -50%);
+      padding: 1px 5px;
+      border-radius: 3px;
+      font-size: 10px;
+      background: rgba(24, 22, 28, 0.88);
+      border: 1px dashed rgba(158, 123, 217, 0.65);
+      color: #cbb5ee;
+      pointer-events: none;
+      white-space: nowrap;
+      z-index: 1;
     }
 
     .map-sect-marker {
@@ -523,6 +559,15 @@
       vertical-align: middle;
     }
 
+    .legend-line {
+      display: inline-block;
+      width: 16px;
+      height: 0;
+      border-top: 2px solid currentColor;
+      margin-right: 4px;
+      vertical-align: middle;
+    }
+
     /* 표 (iOS Safari 셀 겹침 및 줄바꿈 잘림 완전 방지) */
     .table-wrap {
       width: 100%;
@@ -574,7 +619,7 @@
     .log-entry.imp-3 { border-left-color: var(--accent); }
     .log-entry.imp-2 { border-left-color: var(--jade); }
 
-    /* 상세 모달 · AI 상세 편찬 블록 */
+    /* 상세 모달 · AI 상세 편찬 · 관계 · 전투씬 블록 */
     .kv-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(115px, 1fr));
@@ -599,8 +644,8 @@
     }
 
     .lore-field {
-      margin-top: 8px;
-      padding-top: 8px;
+      margin-top: 9px;
+      padding-top: 9px;
       border-top: 1px dashed rgba(197, 159, 89, 0.24);
     }
 
@@ -614,15 +659,53 @@
       font-size: 11px;
       font-weight: 700;
       color: var(--accent);
-      margin-bottom: 2px;
+      margin-bottom: 3px;
     }
 
-    .move-detail-card {
+    .quote-box {
+      border-left: 3px solid var(--accent);
+      background: rgba(197, 159, 89, 0.07);
+      padding: 7px 10px;
+      border-radius: 0 5px 5px 0;
+      font-style: italic;
+      color: #f1dfb8;
+      margin: 6px 0;
+      font-size: 13px;
+    }
+
+    .rel-card, .dip-card, .move-detail-card {
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 5px;
-      padding: 7px 9px;
+      padding: 8px 10px;
       margin-top: 6px;
+    }
+
+    .battle-scene-box {
+      background: #14171b;
+      border: 1px solid rgba(197, 159, 89, 0.45);
+      border-radius: 6px;
+      padding: 14px 15px;
+      margin-bottom: 12px;
+      line-height: 1.78;
+      font-size: 13.5px;
+      color: #eceae3;
+    }
+
+    .battle-scene-box p {
+      margin: 0 0 10px;
+    }
+
+    .battle-scene-box p:last-child {
+      margin-bottom: 0;
+    }
+
+    .battle-aftermath {
+      margin-top: 10px;
+      padding-top: 9px;
+      border-top: 1px dashed rgba(197, 159, 89, 0.3);
+      font-size: 12.5px;
+      color: #d6c5a1;
     }
 
     .round-list {
@@ -672,7 +755,7 @@
     }
 
     .modal-box.modal-wide {
-      max-width: 680px;
+      max-width: 720px;
     }
 
     /* 전역 API 로딩 오버레이 + 게임 팁 */
@@ -692,7 +775,7 @@
 
     .loading-card {
       width: 100%;
-      max-width: 420px;
+      max-width: 430px;
       background: var(--surface);
       border: 1px solid var(--accent);
       border-radius: 10px;
@@ -819,7 +902,7 @@
         <div class="field">
           <label for="select-model-mode">모델 배정 방식</label>
           <select id="select-model-mode">
-            <option value="auto">자동 분기 (일상 Flash / 대사건·차원 창조·상세 편찬 Pro)</option>
+            <option value="auto">자동 분기 (일상 Flash / 대사건·전투씬·상세 편찬 Pro)</option>
             <option value="flash">항상 Flash (빠른 응답 · 저비용)</option>
             <option value="pro">항상 Pro (최고 문체 품질)</option>
           </select>
@@ -870,7 +953,7 @@
     </div>
   </div>
 
-  <!-- 인물 · 문파 · 무공 · 비무 결과 공용 상세 모달 -->
+  <!-- 인물 · 문파 · 무공 · 전투 결과 공용 상세 모달 -->
   <div class="modal-backdrop" id="detail-modal">
     <div class="modal-box modal-wide">
       <div class="panel-head">
