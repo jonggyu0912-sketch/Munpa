@@ -36,7 +36,7 @@ function extractTrailingSeq(id) {
 }
 
 // =========================================================
-// 1. 스키마 마이그레이션 및 무결성 정제 (복구 핵심)
+// 1. 스키마 마이그레이션 및 무결성 정제 (이차원 세계관 필드 포함)
 // =========================================================
 export function migrateAndSanitizeState(raw) {
   if (!isPlainObject(raw)) {
@@ -59,13 +59,58 @@ export function migrateAndSanitizeState(raw) {
   state.meta.turn = Math.max(1, Math.floor(toFiniteNumber(state.meta.turn, 1)));
   state.meta.savedAt = state.meta.savedAt || new Date().toISOString();
 
-  // 2) world 블록 정규화 (시대 · 거점 · 호칭 · 대회 · 위기 · 천재 · 자연경 · 천하제일문파)
+  // 2) world 블록 정규화 (이차원 설정 · 시대 · 거점 · 호칭 · 대회 · 위기 · 천재 · 자연경 · 천하제일문파)
   if (!isPlainObject(state.world)) {
     state.world = template.world;
     if (srcVersion < 2) {
-      warnings.push("구버전(v1) 세이브를 v2 세계관 구조로 마이그레이션했습니다.");
+      warnings.push("구버전(v1) 세이브를 v2 이차원 세계관 구조로 마이그레이션했습니다.");
     }
   } else {
+    const tplDim = template.world.dimension;
+    if (isPlainObject(state.world.dimension)) {
+      state.world.dimension = {
+        name: state.world.dimension.name || tplDim.name,
+        concept: state.world.dimension.concept || tplDim.concept,
+        calendarName: state.world.dimension.calendarName || tplDim.calendarName,
+        alignmentLabels: isPlainObject(state.world.dimension.alignmentLabels)
+          ? { ...tplDim.alignmentLabels, ...state.world.dimension.alignmentLabels }
+          : { ...tplDim.alignmentLabels },
+        orgLabels: isPlainObject(state.world.dimension.orgLabels)
+          ? { ...tplDim.orgLabels, ...state.world.dimension.orgLabels }
+          : { ...tplDim.orgLabels }
+      };
+    } else {
+      state.world.dimension = { ...tplDim };
+    }
+
+    state.world.orderTemplates = isPlainObject(state.world.orderTemplates)
+      ? { ...template.world.orderTemplates, ...state.world.orderTemplates }
+      : { ...template.world.orderTemplates };
+
+    state.world.crisisTemplates = isPlainObject(state.world.crisisTemplates)
+      ? { ...template.world.crisisTemplates, ...state.world.crisisTemplates }
+      : { ...template.world.crisisTemplates };
+
+    state.world.namingPool = isPlainObject(state.world.namingPool)
+      ? {
+          clanSurnames: Array.isArray(state.world.namingPool.clanSurnames) && state.world.namingPool.clanSurnames.length
+            ? state.world.namingPool.clanSurnames
+            : template.world.namingPool.clanSurnames,
+          commonSurnames: Array.isArray(state.world.namingPool.commonSurnames) && state.world.namingPool.commonSurnames.length
+            ? state.world.namingPool.commonSurnames
+            : template.world.namingPool.commonSurnames,
+          givenSyllables: Array.isArray(state.world.namingPool.givenSyllables) && state.world.namingPool.givenSyllables.length
+            ? state.world.namingPool.givenSyllables
+            : template.world.namingPool.givenSyllables,
+          sectPrefixes: Array.isArray(state.world.namingPool.sectPrefixes) && state.world.namingPool.sectPrefixes.length
+            ? state.world.namingPool.sectPrefixes
+            : template.world.namingPool.sectPrefixes,
+          sectCores: Array.isArray(state.world.namingPool.sectCores) && state.world.namingPool.sectCores.length
+            ? state.world.namingPool.sectCores
+            : template.world.namingPool.sectCores
+        }
+      : structuredClone(template.world.namingPool);
+
     state.world.era = isPlainObject(state.world.era)
       ? {
           index: Math.max(0, Math.floor(toFiniteNumber(state.world.era.index, 0))),
@@ -111,7 +156,7 @@ export function migrateAndSanitizeState(raw) {
   state.chronicle = Array.isArray(state.chronicle) ? state.chronicle : [];
 
   // 4) 문파(sects) 필드 정규화
-  const fallbackRegionId = Object.keys(state.world.regions)[0] || "reg_henan";
+  const fallbackRegionId = Object.keys(state.world.regions)[0] || "reg_01";
   for (const [id, s] of Object.entries(state.sects)) {
     if (!isPlainObject(s)) {
       delete state.sects[id];
@@ -132,7 +177,7 @@ export function migrateAndSanitizeState(raw) {
       s.lineage = {
         founderId: s.founderId ?? null,
         parentSectId: null,
-        surname: s.orgType === "세가" ? s.name.replace(/세가|장|가$/, "") : null,
+        surname: s.orgType === "세가" ? s.name.replace(/세가|벌족|명가|장|원|가$/, "") : null,
         generationCount: 1
       };
     } else {
@@ -187,7 +232,7 @@ export function migrateAndSanitizeState(raw) {
     if (foundPlayer) {
       state.meta.playerSectId = foundPlayer.id;
     } else {
-      return { ok: false, reason: "플레이어 문파 데이터가 손실되어 복구할 수 없습니다.", state: null, warnings };
+      return { ok: false, reason: "플레이어 세력 데이터가 손실되어 복구할 수 없습니다.", state: null, warnings };
     }
   }
 
@@ -427,8 +472,9 @@ export function exportStateToFile(state, filename = null) {
 
   const playerSect = state.sects?.[state.meta?.playerSectId];
   const safeSectName = (playerSect?.name || "wuxia").replace(/[^\w가-힣-]/g, "");
+  const calName = (state.world?.dimension?.calendarName || "강호력").replace(/[^\w가-힣-]/g, "");
   const year = state.meta?.worldYear || 1;
-  const finalName = filename || `${safeSectName}_강호력${year}년.json`;
+  const finalName = filename || `${safeSectName}_${calName}${year}년.json`;
 
   const json = serializeState(state, true);
   const blob = new Blob([json], { type: "application/json;charset=utf-8" });
@@ -495,18 +541,6 @@ function getPrimaryArtName(state, char) {
   return state.martialArts[entries[0][0]].name;
 }
 
-/**
- * 인물록 필터 조회
- * @param {object} state
- * @param {object} filters
- *  - sectId: "all" | "player" | "unaffiliated" | "sect_0001"
- *  - rankIndex: "all" | 0..7
- *  - minRank: 0..7
- *  - lifeStatus: "all" | "alive" | "dead" | "active" | "injured" | "retired"
- *  - category: "all" | "genius" | "founder" | "leader" | "peakMaster"
- *  - keyword: 문자열 검색 (이름, 별호, 문파명, 특성)
- *  - sortBy: "rank_desc" | "age_desc" | "join_desc" | "name_asc"
- */
 export function queryCompendium(state, filters = {}) {
   const {
     sectId = "all",
