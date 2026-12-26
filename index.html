@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>강호연대기 - 무협 문파 경영</title>
+  <title>강호연대기 - 이차원 무림 경영</title>
   <style>
     :root {
       --bg: #111315;
@@ -289,6 +289,7 @@
       font-weight: 600;
       background: var(--surface-2);
       border: 1px solid var(--border);
+      flex-shrink: 0;
     }
 
     .badge-accent { border-color: var(--accent); color: var(--accent); }
@@ -460,26 +461,45 @@
     .map-node.player { border-color: var(--accent); color: var(--accent); font-weight: 700; cursor: pointer; z-index: 2; }
     .map-node.player:hover { background: rgba(197, 159, 89, 0.2); z-index: 3; }
 
-    /* 표 */
+    /* 표 (iOS Safari 셀 겹침 및 줄바꿈 잘림 완전 방지) */
     .table-wrap {
       width: 100%;
       overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
     }
 
     table {
-      width: 100%;
+      width: max-content;
+      min-width: 100%;
       border-collapse: collapse;
       font-size: 13px;
     }
 
     th, td {
       text-align: left;
-      padding: 8px 6px;
+      padding: 9px 12px;
       border-bottom: 1px solid var(--border);
       white-space: nowrap;
+      vertical-align: middle;
     }
 
-    th { color: var(--muted); font-weight: 600; font-size: 12px; }
+    th {
+      color: var(--muted);
+      font-weight: 600;
+      font-size: 12px;
+    }
+
+    table .link-btn {
+      white-space: nowrap;
+      max-width: none;
+    }
+
+    .cell-inline {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      white-space: nowrap;
+    }
 
     /* 연대기 로그 */
     .log-entry {
@@ -590,8 +610,8 @@
   <div class="app-shell">
     <header class="top-bar">
       <div class="brand-group">
-        <h1 class="sect-title" id="hdr-sect-name" data-action="open-player-sect" title="클릭하여 본 문파 상세 보기">청운초막</h1>
-        <span class="meta-line" id="hdr-world-meta">강호력 1년 봄 | 무림태동기</span>
+        <h1 class="sect-title" id="hdr-sect-name" data-action="open-player-sect" title="클릭하여 본 문파 상세 보기">이차원 무림</h1>
+        <span class="meta-line" id="hdr-world-meta">1년 봄 | 무림태동기</span>
       </div>
       <div class="top-actions">
         <button class="btn-primary" data-action="next-turn">다음 분기</button>
@@ -614,23 +634,23 @@
     <main id="tab-content"></main>
   </div>
 
-  <!-- 설정 / 저장 / 새 개파 모달 -->
+  <!-- 설정 / 저장 / 새 이차원 개벽 모달 -->
   <div class="modal-backdrop" id="settings-modal">
     <div class="modal-box">
       <div class="panel-head">
-        <h2 class="panel-title">설정 · 세이브 · 새 개파</h2>
+        <h2 class="panel-title">설정 · 세이브 · 새 차원 개벽</h2>
         <button class="btn-sm" data-action="close-settings">닫기</button>
       </div>
 
       <div class="form-grid">
         <div class="field">
-          <label for="input-api-key">Gemini API 키 (미입력 시 오프라인 기본 문체로 동작)</label>
+          <label for="input-api-key">Gemini API 키 (미입력 시 오프라인 랜덤 차원으로 동작)</label>
           <input id="input-api-key" type="password" placeholder="AIza..." autocomplete="off" />
         </div>
         <div class="field">
           <label for="select-model-mode">모델 배정 방식</label>
           <select id="select-model-mode">
-            <option value="auto">자동 분기 (일상 Flash / 대사건·비급 진화 Pro)</option>
+            <option value="auto">자동 분기 (일상 Flash / 대사건·차원 창조·비급 진화 Pro)</option>
             <option value="flash">항상 Flash (빠른 응답 · 저비용)</option>
             <option value="pro">항상 Pro (최고 문체 품질)</option>
           </select>
@@ -666,75 +686,17 @@
 
       <hr class="divider" />
 
-      <div class="panel-title" style="margin-bottom: 8px;">강호력 1년 새 문파 개창</div>
+      <div class="panel-title" style="margin-bottom: 8px;">새 이차원 무림 개벽 (완전 랜덤 시작)</div>
       <form id="new-game-form" class="form-grid">
-        <div class="grid-2">
-          <div class="field">
-            <label for="ng-sect-name">문파명</label>
-            <input id="ng-sect-name" type="text" value="청운초막" required />
-          </div>
-          <div class="field">
-            <label for="ng-org-type">조직 유형</label>
-            <select id="ng-org-type">
-              <option value="문파">문파 (사제 전승)</option>
-              <option value="세가">세가 (혈연 가문)</option>
-              <option value="방파">방파 (거점·상권)</option>
-              <option value="교단">교단 (이념 결집)</option>
-            </select>
-          </div>
+        <div class="field">
+          <label for="ng-theme-hint">차원 분위기 키워드 (선택 · 비워두면 완전 랜덤)</label>
+          <input id="ng-theme-hint" type="text" placeholder="예: 빙설의 북해 군도, 붉은 달과 고대 검기, 사막 오아시스 무림" />
         </div>
-        <div class="grid-2">
-          <div class="field">
-            <label for="ng-alignment">성향</label>
-            <select id="ng-alignment">
-              <option value="정파">정파</option>
-              <option value="중립">중립</option>
-              <option value="사파">사파</option>
-              <option value="마교">마교</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="ng-region">시작 거점</label>
-            <select id="ng-region">
-              <option value="reg_henan">하남</option>
-              <option value="reg_shaanxi">섬서</option>
-              <option value="reg_shandong">산동</option>
-              <option value="reg_anhui">안휘</option>
-              <option value="reg_jiangsu">강소</option>
-              <option value="reg_sichuan">사천</option>
-              <option value="reg_gansu">감숙</option>
-              <option value="reg_xiyu">서역</option>
-            </select>
-          </div>
-        </div>
-        <div class="grid-2">
-          <div class="field">
-            <label for="ng-family">개파조사 성씨</label>
-            <input id="ng-family" type="text" value="이" required />
-          </div>
-          <div class="field">
-            <label for="ng-given">이름</label>
-            <input id="ng-given" type="text" value="청운" required />
-          </div>
-        </div>
-        <div class="grid-2">
-          <div class="field">
-            <label for="ng-art-name">개파 기초 무공명</label>
-            <input id="ng-art-name" type="text" value="청운기초검법" required />
-          </div>
-          <div class="field">
-            <label for="ng-art-cat">무공 계열</label>
-            <select id="ng-art-cat">
-              <option value="검법">검법</option>
-              <option value="도법">도법</option>
-              <option value="장법">장법</option>
-              <option value="창법">창법</option>
-              <option value="암기">암기</option>
-              <option value="심법">심법</option>
-            </select>
-          </div>
-        </div>
-        <button type="submit" class="btn-danger">현재 기록 초기화 후 새로 시작</button>
+        <label class="small" style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+          <input id="ng-use-ai" type="checkbox" checked style="width:auto;" />
+          Gemini API로 이차원 세계관·랜덤 문파·1세대 무인 15명 자동 창조
+        </label>
+        <button type="submit" id="btn-new-world" class="btn-danger">현재 기록 초기화 후 새 차원 개벽</button>
       </form>
     </div>
   </div>
