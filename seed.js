@@ -11,11 +11,10 @@ const ROLE_BY_ORG = {
   교단: "교주"
 };
 
-// 오프라인 랜덤 생성용 이차원 지명·차원·명칭 풀 (기존 무협 클리셰 배제)
 const ALT_DIMENSION_PRESETS = [
   {
     name: "적월무림",
-    concept: "붉은 달빛 아래 고대 검기가 깨어난 荒野(황야)의 무림",
+    concept: "붉은 달빛 아래 고대 검기가 깨어난 황야의 무림",
     calendarName: "적월력",
     alignmentLabels: { 정파: "성도", 중립: "관조", 사파: "방랑", 마교: "월식" },
     orgLabels: { 문파: "종문", 세가: "혈족", 방파: "결사", 교단: "교파" }
@@ -158,6 +157,51 @@ function buildRandomSectName(orgType, familyName, pool) {
   return `${pre}${core}${pick(["문", "종", "각"])}`;
 }
 
+function createStarterCommissions(state, startRegionId) {
+  const regName = state.world.regions[startRegionId]?.name || "중주";
+  return [
+    {
+      id: nextId(state, "comm"),
+      title: `${regName} 약초 채집`,
+      type: "herb",
+      regionId: startRegionId,
+      reqRank: 0,
+      targetPower: 170,
+      silverReward: 55,
+      repReward: 4,
+      herbReward: 2,
+      riskLevel: "낮음",
+      completed: false
+    },
+    {
+      id: nextId(state, "comm"),
+      title: `${regName} 소상단 호위`,
+      type: "escort",
+      regionId: startRegionId,
+      reqRank: 0,
+      targetPower: 250,
+      silverReward: 105,
+      repReward: 7,
+      herbReward: 0,
+      riskLevel: "보통",
+      completed: false
+    },
+    {
+      id: nextId(state, "comm"),
+      title: `${regName} 외곽 산적 소탕`,
+      type: "bandit",
+      regionId: startRegionId,
+      reqRank: 1,
+      targetPower: 380,
+      silverReward: 165,
+      repReward: 14,
+      herbReward: 1,
+      riskLevel: "높음",
+      completed: false
+    }
+  ];
+}
+
 // =========================================================
 // 1. 강호력 1년 이차원 무림 초기 상태 생성 (매번 100% 랜덤)
 // =========================================================
@@ -169,7 +213,7 @@ export function createInitialState(options = {}) {
 
   const state = {
     meta: {
-      schemaVersion: 2,
+      schemaVersion: 3,
       seq: 0,
       savedAt: new Date().toISOString(),
       worldYear: 1,
@@ -188,13 +232,19 @@ export function createInitialState(options = {}) {
         startedYear: 1
       },
       regions: {},
+      ruins: {},
+      commissions: [],
       namedOrders: [],
       coalitions: [],
+      rankings: [],
       tournaments: {
         lastHeldYear: 0,
         pending: null,
         history: []
       },
+      pendingSecretRealm: null,
+      pendingDiplomacy: null,
+      pendingSuccession: null,
       activeCrisis: null,
       crisisHistory: [],
       lastGeniusYear: -30,
@@ -205,6 +255,7 @@ export function createInitialState(options = {}) {
     characters: {},
     martialArts: {},
     legacies: {},
+    relics: {},
     chronicle: []
   };
 
@@ -221,7 +272,7 @@ export function createInitialState(options = {}) {
     };
   });
 
-  // 2) 플레이어 문파 · 개파조사 · 기초 비급 · 초기 제자 2명 완전 랜덤 결정
+  // 2) 플레이어 문파 · 개파조사 · 기초 비급 · 어린 직계 입문생 2명
   const orgType = VALID_ORG_TYPES.includes(options.orgType) ? options.orgType : pick(VALID_ORG_TYPES);
   const alignment = VALID_ALIGNMENTS.includes(options.alignment) ? options.alignment : pick(VALID_ALIGNMENTS);
   const startRegionId = state.world.regions[options.regionId] ? options.regionId : pick(Object.keys(state.world.regions));
@@ -251,6 +302,7 @@ export function createInitialState(options = {}) {
     name: starterArtName,
     category: starterArtCategory,
     rankIndex: 1,
+    integrity: "intact",
     originSectId: playerSectId,
     creatorId: founderId,
     createdYear: 1,
@@ -278,6 +330,11 @@ export function createInitialState(options = {}) {
     regionId: startRegionId,
     foundedYear: 1,
     extinctYear: null,
+    policy: "balanced",
+    suzerainId: null,
+    vassalIds: [],
+    pacts: {},
+    relicIds: [],
     lineage: {
       founderId,
       parentSectId: null,
@@ -294,10 +351,12 @@ export function createInitialState(options = {}) {
     historyScore: 30,
     leaderId: founderId,
     aiProfile: "플레이어",
-    resources: { silver: 500, elixirs: 5, reputation: 20 },
+    // 초막 현실화: 적은 자금, 영단 0개, 영약 0개, 기초 약재 2개
+    resources: { silver: 220, pills: 0, elixirs: 0, herbs: 2, reputation: 15 },
     facilities: { trainingGround: 1, library: 1, apothecary: 0, escortAgency: 0 },
     ownedArtIds: [starterArtId],
-    relations: {}
+    relations: {},
+    lastApprenticeYear: 0
   };
 
   const founderTraits = shuffle(TRAIT_POOL).slice(0, 2);
@@ -310,11 +369,15 @@ export function createInitialState(options = {}) {
     origin: "개파조사",
     role: ROLE_BY_ORG[orgType] || "장문인",
     status: "active",
+    recruitType: "founder",
+    loyalty: 100,
+    masterId: null,
+    activity: null,
     talentTier: "normal",
     ambition: randInt(76, 92),
-    timeline: { birthYear: 1 - randInt(24, 32), joinYear: 1, deathYear: null },
+    timeline: { birthYear: 1 - randInt(25, 33), joinYear: 1, deathYear: null },
     family: { parentIds: [], childrenIds: [] },
-    realm: { rankIndex: 2, exp: 20, bottleneck: false },
+    realm: { rankIndex: 2, exp: 5, bottleneck: false, bottleneckTurns: 0, seclusionBonus: 0 },
     stats: {
       physique: randInt(64, 78),
       insight: randInt(68, 82),
@@ -322,14 +385,16 @@ export function createInitialState(options = {}) {
       hp: 100,
       maxHp: 100
     },
+    agingDecay: 0,
+    feats: { duelsWon: 0, commissionsDone: 0 },
     traits: ["개파조사", ...founderTraits],
     learnedArts: {
-      [starterArtId]: { mastery: 80, equipped: true }
+      [starterArtId]: { mastery: 78, equipped: true }
     },
     mentorLegacyId: null
   };
 
-  // 초기 입문 제자 2명 랜덤 생성
+  // 초기 어린 직계 입문생 2명 (낮은 전력, 높은 충성도, 개파조사 직속 사제)
   for (let i = 0; i < 2; i++) {
     const dId = nextId(state, "char");
     const fam = orgType === "세가" ? founderFamilyName : pick(namingPool.commonSurnames);
@@ -339,24 +404,30 @@ export function createInitialState(options = {}) {
       givenName: randomGivenName(namingPool.givenSyllables),
       title: null,
       sectId: playerSectId,
-      origin: "초기입문",
+      origin: orgType === "세가" ? "가문혈통" : "어린입문생",
       role: "내문제자",
       status: "active",
+      recruitType: orgType === "세가" ? "bloodline" : "disciple",
+      loyalty: randInt(84, 94),
+      masterId: founderId,
+      activity: null,
       talentTier: "normal",
-      ambition: randInt(40, 68),
-      timeline: { birthYear: 1 - randInt(15, 19), joinYear: 1, deathYear: null },
+      ambition: randInt(36, 64),
+      timeline: { birthYear: 1 - randInt(13, 16), joinYear: 1, deathYear: null },
       family: { parentIds: [], childrenIds: [] },
-      realm: { rankIndex: 0, exp: randInt(10, 25), bottleneck: false },
+      realm: { rankIndex: 0, exp: randInt(4, 15), bottleneck: false, bottleneckTurns: 0, seclusionBonus: 0 },
       stats: {
-        physique: randInt(52, 68),
-        insight: randInt(58, 76),
-        mind: randInt(56, 74),
-        hp: 100,
-        maxHp: 100
+        physique: randInt(50, 66),
+        insight: randInt(56, 74),
+        mind: randInt(54, 72),
+        hp: 95,
+        maxHp: 95
       },
+      agingDecay: 0,
+      feats: { duelsWon: 0, commissionsDone: 0 },
       traits: [pick(TRAIT_POOL)],
       learnedArts: {
-        [starterArtId]: { mastery: 20, equipped: true }
+        [starterArtId]: { mastery: 15, equipped: true }
       },
       mentorLegacyId: null
     };
@@ -382,7 +453,7 @@ export function createInitialState(options = {}) {
         ? clanSurnamesShuffled[clanIdx++ % clanSurnamesShuffled.length]
         : pick(namingPool.commonSurnames);
     const givenName = randomGivenName(namingPool.givenSyllables);
-    const rankIndex = Math.random() < 0.65 ? 2 : 1; // 100년 일류 제한 준수
+    const rankIndex = Math.random() < 0.65 ? 2 : 1;
     const age = randInt(23, 37);
     const learnedArts = {};
 
@@ -395,6 +466,7 @@ export function createInitialState(options = {}) {
         name: `${pick(namingPool.sectPrefixes)}${pick(namingPool.sectCores)}${cat}`,
         category: cat,
         rankIndex,
+        integrity: "intact",
         originSectId: null,
         creatorId: charId,
         createdYear: 1,
@@ -410,7 +482,7 @@ export function createInitialState(options = {}) {
           moves: ["제1초", "제2초", "제3초"]
         }
       };
-      learnedArts[artId] = { mastery: randInt(68, 82), equipped: true };
+      learnedArts[artId] = { mastery: randInt(64, 80), equipped: true };
     }
 
     state.characters[charId] = {
@@ -422,11 +494,15 @@ export function createInitialState(options = {}) {
       origin,
       role: "무소속",
       status: "active",
+      recruitType: "guest",
+      loyalty: randInt(52, 68),
+      masterId: null,
+      activity: null,
       talentTier: "normal",
       ambition: randInt(72, 94),
       timeline: { birthYear: 1 - age, joinYear: null, deathYear: null },
       family: { parentIds: [], childrenIds: [] },
-      realm: { rankIndex, exp: randInt(20, 45), bottleneck: false },
+      realm: { rankIndex, exp: randInt(10, 35), bottleneck: false, bottleneckTurns: 0, seclusionBonus: 0 },
       stats: {
         physique: randInt(56, 84),
         insight: randInt(60, 85),
@@ -434,13 +510,18 @@ export function createInitialState(options = {}) {
         hp: 100,
         maxHp: 100
       },
+      agingDecay: 0,
+      feats: { duelsWon: 0, commissionsDone: 0 },
       traits: shuffle(TRAIT_POOL).slice(0, 2),
       learnedArts,
       mentorLegacyId: null
     };
   }
 
-  // 4) 개막 연대기 기록
+  // 4) 첫 분기 강호 의뢰 생성
+  state.world.commissions = createStarterCommissions(state, startRegionId);
+
+  // 5) 개막 연대기 기록
   const regName = state.world.regions[startRegionId].name;
   state.chronicle.push({
     id: nextId(state, "log_1_1"),
@@ -451,7 +532,7 @@ export function createInitialState(options = {}) {
     importance: 3,
     refs: { sectIds: [playerSectId], charIds: [founderId], artIds: [starterArtId] },
     outcome: { regionId: startRegionId, dimensionName: dim.name },
-    narrative: `${dim.calendarName} 1년 봄, '${dim.name}'(${dim.concept})의 태동기. ${regName}에서 ${founderFamilyName}${founderGivenName}이(가) '${sectName}'의 기틀을 세웠다.`
+    narrative: `${dim.calendarName} 1년 봄, '${dim.name}'(${dim.concept})의 태동기. ${regName}의 소박한 터전에서 ${founderFamilyName}${founderGivenName}이(가) '${sectName}'의 기틀을 세웠다.`
   });
 
   return state;
@@ -474,7 +555,6 @@ function cleanArray(arr, fallback, minLen = 4, maxLen = 16) {
 export function applyWorldBlueprint(state, bp) {
   if (!bp || typeof bp !== "object") return state;
 
-  // 1) 차원 정보 (명칭 · 컨셉 · 연호 · 성향/조직 고유 라벨)
   if (bp.dimension && typeof bp.dimension === "object") {
     const d = state.world.dimension;
     d.name = cleanStr(bp.dimension.name, d.name, 20);
@@ -493,7 +573,6 @@ export function applyWorldBlueprint(state, bp) {
     }
   }
 
-  // 2) 동적 천하 호칭 템플릿 · 위기 템플릿 · 차원 작명 풀
   if (bp.orderTemplates && typeof bp.orderTemplates === "object") {
     const o = state.world.orderTemplates;
     o.clanTier1 = cleanStr(bp.orderTemplates.clanTier1, o.clanTier1, 12);
@@ -519,7 +598,6 @@ export function applyWorldBlueprint(state, bp) {
     n.sectCores = cleanArray(bp.namingPool.sectCores, n.sectCores, 6, 16);
   }
 
-  // 3) 14개 거점 지명 덮어쓰기
   if (Array.isArray(bp.regions) && bp.regions.length > 0) {
     const regKeys = Object.keys(state.world.regions);
     const usedRegNames = new Set();
@@ -532,7 +610,6 @@ export function applyWorldBlueprint(state, bp) {
     });
   }
 
-  // 4) 플레이어 문파 · 개파조사 · 기초 무공 · 초기 제자 2명 반영
   const pSect = state.sects[state.meta.playerSectId];
   const founder = pSect?.leaderId ? state.characters[pSect.leaderId] : null;
   const starterArt = pSect?.ownedArtIds?.[0] ? state.martialArts[pSect.ownedArtIds[0]] : null;
@@ -581,6 +658,7 @@ export function applyWorldBlueprint(state, bp) {
           ? founder.familyName
           : cleanStr(src.familyName, d.familyName, 4);
         d.givenName = cleanStr(src.givenName, d.givenName, 4);
+        d.recruitType = pSect.orgType === "세가" ? "bloodline" : "disciple";
         if (Array.isArray(src.traits) && src.traits.length > 0) {
           d.traits = src.traits.map((t) => cleanStr(t, "", 10)).filter(Boolean).slice(0, 2);
         }
@@ -588,7 +666,6 @@ export function applyWorldBlueprint(state, bp) {
     }
   }
 
-  // 5) 1세대 무소속 무인 15명 반영
   if (Array.isArray(bp.wanderers)) {
     const wanderers = Object.values(state.characters).filter((c) => c.sectId === null);
     wanderers.forEach((w, idx) => {
@@ -617,7 +694,11 @@ export function applyWorldBlueprint(state, bp) {
     });
   }
 
-  // 6) 개막 연대기 첫 줄을 이차원 서사로 갱신
+  // 바뀐 거점명으로 초기 의뢰 제목도 동기화
+  if (pSect && state.world.regions[pSect.regionId]) {
+    state.world.commissions = createStarterCommissions(state, pSect.regionId);
+  }
+
   if (state.chronicle?.[0] && pSect && founder) {
     const dim = state.world.dimension;
     const regName = state.world.regions[pSect.regionId]?.name || "중주";
