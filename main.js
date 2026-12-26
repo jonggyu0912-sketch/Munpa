@@ -16,6 +16,7 @@ import {
 } from "./combat.js";
 import {
   FACILITY_CONFIG,
+  MARTIAL_ART_CATEGORIES,
   treatDisciple,
   getRecruitCandidates,
   calculateRecruitChance,
@@ -24,6 +25,8 @@ import {
   upgradeFacility,
   getEvolutionPreview,
   evolveMartialArt,
+  getCreationPreview,
+  createOriginalMartialArt,
   teachArtToDisciple,
   assignLegacyMentor,
   processPlayerSectTurn
@@ -55,10 +58,15 @@ import {
   setModelIds,
   getModelIds,
   fetchAvailableModels,
+  setApiLoadingHandler,
   enrichEventsWithAI,
   enrichEvolvedArtWithAI,
+  enrichCreatedArtWithAI,
   enrichSectMatchWithAI,
-  generateAlternateWorldWithAI
+  generateAlternateWorldWithAI,
+  generateSectDetailWithAI,
+  generateCharacterDetailWithAI,
+  generateArtDetailWithAI
 } from "./api.js";
 
 const SEASONS = ["", "봄", "여름", "가을", "겨울"];
@@ -70,6 +78,17 @@ const TIER_REQUIREMENTS = {
   3: { score: 560, rep: 480, members: 6, longevity: 38, fastLongevity: 14, reqRank: 4, reqEvolvedArt: true },
   4: { score: 960, rep: 920, members: 7, longevity: 58, fastLongevity: 22, reqRank: 5, reqMajorFeat: true }
 };
+
+const LOADING_TIPS = [
+  "강호력 1~100년은 일류, 101~300년은 초절정, 301~500년은 현경까지 경지 상한이 점진적으로 개방됩니다.",
+  "문파 위상보다 높은 경지에 도전하면 9:1 규칙으로 돌파 확률이 급감합니다. 시설과 명성을 쌓아 위상을 먼저 올리세요.",
+  "불세출의 천재를 영입하면 수련 속도 2.4배, 문파 위상 쾌속 승급(존속 연수 단축) 특혜가 발동합니다.",
+  "501년 이후 700년 주기로 자연경 대종사가 탄생하면 해당 문파는 '천하제일문파'로 추대됩니다.",
+  "백지에서 1세대 독자 무공을 창안하면 강호의 경쟁 문파들도 자극을 받아 자파의 신공을 연쇄 창안합니다.",
+  "일류 이상 고수가 타계하면 문파에 '선대 유산'이 남습니다. 제자에게 유산 사부를 배정해 돌파 확률을 높이세요.",
+  "무공마다 상성 유리·불리 태그가 존재합니다. 비무 전에 상대 주력 무공의 상성을 확인하면 전세가 달라집니다.",
+  "문파·인물·무공 상세 모달에서 [AI 상세 편찬] 버튼을 누르면 사료가 생성되어 세이브에 영구 저장됩니다."
+];
 
 // 앱 UI 상태
 const ui = {
@@ -87,12 +106,47 @@ const ui = {
   lastEconomy: null,
   activeMatchModal: null,
   currentDetail: null,
-  detailStack: []
+  detailStack: [],
+  tipTimer: null,
+  tipIndex: 0
 };
 
 const initialLoad = loadState({ fallbackToInitial: true });
 let state = initialLoad.state;
 ensureCrisisState(state);
+
+// =========================================================
+// 전역 API 로딩 오버레이 + 게임 팁 순환 연동
+// =========================================================
+function showNextTip() {
+  const tipEl = document.getElementById("loading-tip-text");
+  if (!tipEl) return;
+  tipEl.textContent = LOADING_TIPS[ui.tipIndex % LOADING_TIPS.length];
+  ui.tipIndex = (ui.tipIndex + 1) % LOADING_TIPS.length;
+}
+
+setApiLoadingHandler(({ isLoading, label, model }) => {
+  const overlay = document.getElementById("loading-overlay");
+  const titleEl = document.getElementById("loading-title");
+  const subEl = document.getElementById("loading-sub");
+  if (!overlay) return;
+
+  if (isLoading) {
+    if (titleEl) titleEl.textContent = label || "사관이 기록을 편찬하고 있습니다";
+    if (subEl) subEl.textContent = model ? `${model} 응답 대기 중...` : "Gemini API 응답 대기 중...";
+    if (!overlay.classList.contains("open")) {
+      ui.tipIndex = Math.floor(Math.random() * LOADING_TIPS.length);
+      showNextTip();
+      clearInterval(ui.tipTimer);
+      ui.tipTimer = setInterval(showNextTip, 3800);
+      overlay.classList.add("open");
+    }
+  } else {
+    overlay.classList.remove("open");
+    clearInterval(ui.tipTimer);
+    ui.tipTimer = null;
+  }
+});
 
 // =========================================================
 // 유틸리티 · 이차원 라벨 · 클릭 링크 헬퍼
@@ -346,7 +400,6 @@ async function advanceSeasons(count = 1) {
 
   const majorEvents = collectedEvents.filter((e) => e.importance >= 3).slice(-6);
   if (majorEvents.length > 0 && getApiKey()) {
-    showNotice(`대사건 ${majorEvents.length}건을 사관(AI)이 연대기 문체로 기록 중입니다...`);
     const aiRes = await enrichEventsWithAI(state, majorEvents, { allowRename: true });
     if (aiRes.ok && aiRes.updatedCount > 0) {
       showNotice(`연대기 기록 ${aiRes.updatedCount}건이 갱신되었습니다 (${aiRes.model}).`);
@@ -670,7 +723,7 @@ function renderOverviewTab(sect) {
 }
 
 // =========================================================
-// 탭 2: 제자 · 무공
+// 탭 2: 제자 · 무공 (신규 1세대 무공 창안 + 기존 무공 개량)
 // =========================================================
 function renderDisciplesTab(sect) {
   const members = Object.values(state.characters || {})
@@ -832,7 +885,10 @@ function renderDisciplesTab(sect) {
 
   const activeMembers = members.filter((m) => m.status === "active");
   const artOpts = ownedArts.map((a) => `<option value="${esc(a.id)}">${esc(a.name)} (${a.evolution?.generation || 1}세대)</option>`).join("");
-  const creatorOpts = activeMembers.map((m) => `<option value="${esc(m.id)}">${esc(fullName(m))} (오성 ${m.stats.insight})</option>`).join("");
+  const creatorOpts = activeMembers
+    .map((m) => `<option value="${esc(m.id)}">${esc(fullName(m))} (${esc(REALM_NAMES[m.realm.rankIndex])} · 오성 ${m.stats.insight})</option>`)
+    .join("");
+  const catOpts = MARTIAL_ART_CATEGORIES.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join("");
 
   const realmPolicySummary =
     `연도 상한: ${capInfo.capName}${capInfo.nextUnlockYear ? ` (${capInfo.nextUnlockYear}년 ${capInfo.nextRealmName} 해금)` : ""} | ` +
@@ -851,18 +907,44 @@ function renderDisciplesTab(sect) {
       <div class="item-list">${memberCards || `<div class="small muted">생존 문도가 없습니다.</div>`}</div>
     </section>
 
+    <section class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title">장경각 소장 비급 (${ownedArts.length}종)</h2>
+        <span class="small muted">비급명 클릭 시 초식·계보·AI 상세 해설 확인</span>
+      </div>
+      <div class="item-list">${artCards}</div>
+    </section>
+
     <div class="grid-2">
       <section class="panel">
         <div class="panel-head">
-          <h2 class="panel-title">장경각 소장 비급 (${ownedArts.length}종)</h2>
-          <span class="small muted">비급명 클릭 시 계보·습득자 상세 확인</span>
+          <h2 class="panel-title">신규 무공 창안 (1세대 원전)</h2>
+          <span class="small muted">일류+ · 창안 시 타 문파도 연쇄 창안</span>
         </div>
-        <div class="item-list">${artCards}</div>
+        <form id="create-art-form" class="form-grid">
+          <div class="field">
+            <label for="cr-creator">창안 주체 (일류 이상 제자)</label>
+            <select id="cr-creator">${creatorOpts || `<option value="">활동 중인 제자 없음</option>`}</select>
+          </div>
+          <div class="field">
+            <label for="cr-category">무공 계열</label>
+            <select id="cr-category">${catOpts}</select>
+          </div>
+          <div class="field">
+            <label for="cr-keywords">컨셉 키워드 (쉼표 구분, 최대 4개)</label>
+            <input id="cr-keywords" type="text" placeholder="예: 적월, 은신, 파공, 극한" />
+          </div>
+          <div class="field">
+            <label for="cr-name">직접 작명 (비워두면 AI 또는 자동 작명)</label>
+            <input id="cr-name" type="text" placeholder="선택 입력" />
+          </div>
+          <button type="submit" class="btn-primary" ${activeMembers.length === 0 ? "disabled" : ""}>신규 무공 창안 시도</button>
+        </form>
       </section>
 
       <section class="panel">
         <div class="panel-head">
-          <h2 class="panel-title">무공 개량 · 진화</h2>
+          <h2 class="panel-title">기존 무공 개량 · 진화</h2>
           <span class="small muted">장경각 Lv.${sect.facilities.library} · 원본 숙련 70+ 필요</span>
         </div>
         <form id="evolve-art-form" class="form-grid">
@@ -876,7 +958,7 @@ function renderDisciplesTab(sect) {
           </div>
           <div class="field">
             <label for="ev-keywords">반영 키워드 (쉼표 구분, 최대 4개)</label>
-            <input id="ev-keywords" type="text" placeholder="예: 적월, 쾌검, 연환, 파공" />
+            <input id="ev-keywords" type="text" placeholder="예: 쾌검, 연환, 낙화, 파쇄" />
           </div>
           <div class="field">
             <label for="ev-name">직접 작명 (비워두면 AI 또는 자동 작명)</label>
@@ -890,8 +972,99 @@ function renderDisciplesTab(sect) {
 }
 
 // =========================================================
-// 탭 3: 강호 · 인물록 (iOS Safari 셀 겹침 방지 .cell-inline 적용)
+// 탭 3: 강호 · 인물록 (SVG 고지도형 여지도 + 전 문파 마커 클릭)
 // =========================================================
+function renderParchmentMapHtml(activeSects, sup) {
+  const regions = state.world.regions || {};
+
+  // 지역별 활성 문파 그룹화 (같은 지역에 여러 문파가 생겨도 겹치지 않게 원형 분산 배치)
+  const sectsByRegion = {};
+  for (const s of activeSects) {
+    if (!sectsByRegion[s.regionId]) sectsByRegion[s.regionId] = [];
+    sectsByRegion[s.regionId].push(s);
+  }
+
+  const regionLabelsHtml = Object.entries(regions)
+    .map(([, reg]) => {
+      return `<div class="map-region-label" style="left:${reg.x}%;top:${Math.max(8, reg.y - 6)}%;">${esc(reg.name)}</div>`;
+    })
+    .join("");
+
+  const offsets = [
+    [0, 3],
+    [-9, 7],
+    [9, 7],
+    [-9, -3],
+    [9, -3],
+    [0, 11]
+  ];
+
+  const sectMarkersHtml = Object.entries(sectsByRegion)
+    .flatMap(([regionId, list]) => {
+      const reg = regions[regionId];
+      if (!reg) return [];
+      return list.slice(0, 6).map((s, idx) => {
+        const [dx, dy] = offsets[idx % offsets.length];
+        const left = Math.max(8, Math.min(92, reg.x + dx));
+        const top = Math.max(12, Math.min(90, reg.y + dy));
+        const isSup = Boolean(sup && sup.sectId === s.id);
+        const cls = isSup
+          ? "supreme"
+          : s.isPlayer
+            ? "player"
+            : s.alignment === "마교" || s.orgType === "교단"
+              ? "demonic"
+              : "";
+        return `<button type="button" class="map-sect-marker ${cls}" data-action="open-sect-detail" data-sect-id="${esc(s.id)}" style="left:${left}%;top:${top}%;" title="${esc(s.name)} (${esc(reg.name)} · ${esc(TIER_NAMES[s.tier] || "초막")})">${esc(s.name)}</button>`;
+      });
+    })
+    .join("");
+
+  return `
+    <div class="map-canvas">
+      <svg class="map-svg" viewBox="0 0 1000 560" preserveAspectRatio="none" aria-hidden="true">
+        <defs>
+          <radialGradient id="landGrad" cx="50%" cy="48%" r="55%">
+            <stop offset="0%" stop-color="#2c2921" stop-opacity="0.95" />
+            <stop offset="75%" stop-color="#1e2124" stop-opacity="0.9" />
+            <stop offset="100%" stop-color="#14181d" stop-opacity="0.98" />
+          </radialGradient>
+        </defs>
+        <!-- 대륙 외곽선 및 내륙 지형 -->
+        <path d="M90,175 Q175,85 335,102 Q480,68 645,95 Q815,112 910,205 Q940,320 865,425 Q745,510 560,492 Q365,515 215,435 Q85,365 90,175 Z"
+              fill="url(#landGrad)" stroke="#4a4334" stroke-width="2" />
+        <path d="M150,200 Q285,135 450,155 Q650,130 820,235 Q850,350 755,425 Q545,465 310,410 Q155,355 150,200 Z"
+              fill="none" stroke="rgba(197,159,89,0.14)" stroke-width="1.2" stroke-dasharray="6 5" />
+        <!-- 주요 대하(강줄기) 2개 -->
+        <path d="M155,215 Q325,245 485,220 T845,255" fill="none" stroke="rgba(93,155,217,0.34)" stroke-width="4" stroke-linecap="round" />
+        <path d="M210,365 Q410,325 585,372 T835,345" fill="none" stroke="rgba(93,155,217,0.28)" stroke-width="3.2" stroke-linecap="round" />
+        <!-- 산맥 능선 -->
+        <g fill="none" stroke="rgba(197,159,89,0.26)" stroke-width="1.6" stroke-linejoin="round">
+          <polyline points="230,180 250,155 270,180 290,158 310,182" />
+          <polyline points="560,152 580,128 602,154 624,132 646,156" />
+          <polyline points="355,310 375,284 398,312 420,288 442,314" />
+          <polyline points="670,395 692,370 714,398 736,374 758,400" />
+        </g>
+        <!-- 고지도 방위표 -->
+        <g transform="translate(928,62)" stroke="rgba(197,159,89,0.45)" stroke-width="1.2" fill="none">
+          <circle cx="0" cy="0" r="22" />
+          <line x1="0" y1="-26" x2="0" y2="26" />
+          <line x1="-26" y1="0" x2="26" y2="0" />
+          <polygon points="0,-22 -4,-8 4,-8" fill="rgba(197,159,89,0.65)" />
+        </g>
+      </svg>
+      ${regionLabelsHtml}
+      ${sectMarkersHtml}
+    </div>
+    <div class="map-legend">
+      <span><i class="legend-dot" style="background:#c59f59;"></i>본 문파 / 천하제일문파</span>
+      <span><i class="legend-dot" style="background:#5d9bd9;"></i>일반 세력</span>
+      <span><i class="legend-dot" style="background:#d95d5d;"></i>이단·교단</span>
+      <span>문파 마커를 클릭하면 상세 사료로 이동합니다.</span>
+    </div>
+  `;
+}
+
 function buildCompendiumRowsHtml(compendium) {
   if (!compendium.length) {
     return `<tr><td colspan="7" class="muted">조건에 맞는 인물이 없습니다.</td></tr>`;
@@ -937,15 +1110,13 @@ function renderJianghuTab(playerSect) {
   const sup = getActiveSupremeSect();
   const capInfo = getYearRealmCapInfo(state.meta.worldYear);
 
-  const mapNodes = Object.entries(state.world.regions || {})
-    .map(([, reg]) => {
-      const ctrl = reg.controllerSectId ? state.sects[reg.controllerSectId] : null;
-      const cls = ctrl ? (ctrl.isPlayer ? "player" : "occupied") : "";
-      const label = ctrl ? `${reg.name} · ${ctrl.name}` : reg.name;
-      const actionAttr = ctrl ? `data-action="open-sect-detail" data-sect-id="${esc(ctrl.id)}"` : "";
-      return `<div class="map-node ${cls}" ${actionAttr} style="left:${reg.x}%;top:${reg.y}%;" title="${esc(label)}">${esc(label)}</div>`;
-    })
-    .join("");
+  const activeSects = Object.values(state.sects || {})
+    .filter((s) => s.status === "active")
+    .sort((a, b) => {
+      const aSup = Number(Boolean(sup && sup.sectId === a.id));
+      const bSup = Number(Boolean(sup && sup.sectId === b.id));
+      return bSup - aSup || b.tier - a.tier || b.historyScore - a.historyScore;
+    });
 
   let ordersCards = "";
   if (sup) {
@@ -981,14 +1152,6 @@ function renderJianghuTab(playerSect) {
   const orderHint = ord ? `${ord.clanTier2} · ${ord.sectTier2} 등` : "명문 집단 호칭";
   const ordersHtml =
     ordersCards || `<div class="small muted">아직 천하의 공론으로 성립된 질서(${esc(orderHint)})가 없습니다.</div>`;
-
-  const activeSects = Object.values(state.sects || {})
-    .filter((s) => s.status === "active")
-    .sort((a, b) => {
-      const aSup = Number(Boolean(sup && sup.sectId === a.id));
-      const bSup = Number(Boolean(sup && sup.sectId === b.id));
-      return bSup - aSup || b.tier - a.tier || b.historyScore - a.historyScore;
-    });
 
   const sectRows = activeSects
     .map((s) => {
@@ -1053,23 +1216,21 @@ function renderJianghuTab(playerSect) {
   const geniusTotal = Object.values(state.characters || {}).filter((c) => isCenturyGenius(c)).length;
 
   return `
-    <div class="grid-2">
-      <section class="panel">
-        <div class="panel-head">
-          <h2 class="panel-title">${esc(dimName())} 여지도</h2>
-          <span class="small muted">활성 세력 ${activeSects.length}곳 · 거점 클릭 시 상세</span>
-        </div>
-        <div class="map-canvas">${mapNodes}</div>
-      </section>
+    <section class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title">${esc(dimName())} 여지도</h2>
+        <span class="small muted">활성 세력 ${activeSects.length}곳 표시 중</span>
+      </div>
+      ${renderParchmentMapHtml(activeSects, sup)}
+    </section>
 
-      <section class="panel">
-        <div class="panel-head">
-          <h2 class="panel-title">천하 질서 · 동적 호칭</h2>
-          <span class="small muted">${esc(state.world.era.name)} · 상한 ${esc(capInfo.capName)}</span>
-        </div>
-        <div class="item-list">${ordersHtml}</div>
-      </section>
-    </div>
+    <section class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title">천하 질서 · 동적 호칭</h2>
+        <span class="small muted">${esc(state.world.era.name)} · 상한 ${esc(capInfo.capName)}</span>
+      </div>
+      <div class="item-list">${ordersHtml}</div>
+    </section>
 
     <section class="panel">
       <div class="panel-head">
@@ -1134,7 +1295,7 @@ function renderJianghuTab(playerSect) {
 }
 
 // =========================================================
-// 탭 4: 연대기 로그 (관련 문파 · 인물 · 무공 바로가기 칩 포함)
+// 탭 4: 연대기 로그
 // =========================================================
 function buildLogRefChipsHtml(refs) {
   if (!refs) return "";
@@ -1194,7 +1355,7 @@ function renderChronicleTab() {
 }
 
 // =========================================================
-// 공용 상세 모달 제어 (인물 · 문파 · 무공 · 비무 결과 + 뒤로가기 스택)
+// 공용 상세 모달 제어 + 버튼 호출(On-Demand) AI 상세 편찬
 // =========================================================
 function pushDetailNavigation(type, id, fromBack = false) {
   if (!fromBack && ui.currentDetail && (ui.currentDetail.type !== type || ui.currentDetail.id !== id)) {
@@ -1237,7 +1398,7 @@ function navigateDetailBack() {
 }
 
 // ---------------------------------------------------------
-// 상세 모달 1: 인물 상세
+// 상세 모달 1: 인물 상세 (+ AI 열전 편찬 버튼)
 // ---------------------------------------------------------
 function openCharacterDetailModal(charId, options = {}) {
   const c = state.characters?.[charId];
@@ -1266,6 +1427,28 @@ function openCharacterDetailModal(charId, options = {}) {
     c.timeline?.birthYear <= 0
       ? `개벽 전 ${Math.abs(c.timeline.birthYear) + 1}년생`
       : `${calName()} ${c.timeline?.birthYear}년생`;
+
+  const dl = c.detailedLore;
+  const loreSectionHtml = dl
+    ? `
+      <div class="lore-box">
+        <div class="row" style="margin-bottom:6px;">
+          <strong class="small" style="color:var(--accent);">인물 열전 (AI 사료 · ${calName()} ${dl.generatedAtYear || 1}년 편찬)</strong>
+          <button class="btn-sm" data-action="gen-char-lore" data-char-id="${esc(c.id)}">재편찬</button>
+        </div>
+        ${dl.appearance ? `<div class="lore-field"><div class="lore-label">외모 · 기풍 · 병기</div><div class="small">${esc(dl.appearance)}</div></div>` : ""}
+        ${dl.temperament ? `<div class="lore-field"><div class="lore-label">성품 · 언행</div><div class="small">${esc(dl.temperament)}</div></div>` : ""}
+        ${dl.martialPhilosophy ? `<div class="lore-field"><div class="lore-label">무학관 · 전투 스타일</div><div class="small">${esc(dl.martialPhilosophy)}</div></div>` : ""}
+        ${dl.anecdote ? `<div class="lore-field"><div class="lore-label">강호 일화</div><div class="small">${esc(dl.anecdote)}</div></div>` : ""}
+        ${dl.flaw ? `<div class="lore-field"><div class="lore-label">인간적 결함 · 약점</div><div class="small">${esc(dl.flaw)}</div></div>` : ""}
+      </div>
+    `
+    : `
+      <div class="controls-inline" style="margin:8px 0 10px;">
+        <button class="btn-primary btn-sm" data-action="gen-char-lore" data-char-id="${esc(c.id)}">AI 인물 열전 상세 편찬</button>
+        <span class="small muted">외모, 무학관, 대표 일화, 결함을 생성해 영구 저장합니다.</span>
+      </div>
+    `;
 
   const artEntries = Object.entries(c.learnedArts || {})
     .filter(([artId]) => Boolean(state.martialArts?.[artId]))
@@ -1357,14 +1540,13 @@ function openCharacterDetailModal(charId, options = {}) {
       ${(c.traits || []).map((t) => `<span class="badge">${esc(t)}</span>`).join("")}
     </div>
 
+    ${loreSectionHtml}
+
     <div class="kv-grid">
       <div class="kv-item"><span class="stat-label">경지 / 경험치</span><strong>${esc(realmName)} (${fmt(c.realm?.exp)}%)</strong></div>
       <div class="kv-item"><span class="stat-label">총 전투력</span><strong>${fmt(pow.total, 1)}</strong></div>
       <div class="kv-item"><span class="stat-label">체력</span><strong>${c.stats.hp} / ${c.stats.maxHp}</strong></div>
       <div class="kv-item"><span class="stat-label">근골 / 오성 / 심성</span><strong>${eff.physique} / ${eff.insight}${eff.legacyInsightAdd ? `(+${eff.legacyInsightAdd})` : ""} / ${eff.mind}</strong></div>
-    </div>
-    <div class="small muted" style="margin-bottom:10px;">
-      전투력 구성: 경지 ${fmt(pow.breakdown.baseRealm)} + 능력치 ${fmt(pow.breakdown.statPower)} + 무공 ${fmt(pow.breakdown.artPower)} + 유산 ${fmt(pow.breakdown.legacyMatchBonus)} (체력 보정 x${fmt(pow.breakdown.hpFactor, 2)})
     </div>
 
     ${legacyNoteHtml}
@@ -1382,7 +1564,7 @@ function openCharacterDetailModal(charId, options = {}) {
 }
 
 // ---------------------------------------------------------
-// 상세 모달 2: 문파 상세
+// 상세 모달 2: 문파 상세 (+ AI 사료 편찬 버튼)
 // ---------------------------------------------------------
 function openSectDetailModal(sectId, options = {}) {
   const s = state.sects?.[sectId];
@@ -1415,6 +1597,29 @@ function openSectDetailModal(sectId, options = {}) {
   const belongedOrders = (state.world?.namedOrders || [])
     .filter((o) => Array.isArray(o.memberSectIds) && o.memberSectIds.includes(s.id))
     .map((o) => o.title);
+
+  const dl = s.detailedLore;
+  const loreSectionHtml = dl
+    ? `
+      <div class="lore-box">
+        <div class="row" style="margin-bottom:6px;">
+          <strong class="small" style="color:var(--accent);">문파 사료 (AI 편찬 · ${calName()} ${dl.generatedAtYear || 1}년)</strong>
+          <button class="btn-sm" data-action="gen-sect-lore" data-sect-id="${esc(s.id)}">재편찬</button>
+        </div>
+        ${dl.motto ? `<div class="lore-field"><div class="lore-label">문파 기풍 · 가훈</div><div class="small">${esc(dl.motto)}</div></div>` : ""}
+        ${dl.sanctuary ? `<div class="lore-field"><div class="lore-label">본산 지형 · 산문</div><div class="small">${esc(dl.sanctuary)}</div></div>` : ""}
+        ${dl.emblem ? `<div class="lore-field"><div class="lore-label">상징 문양 · 복식</div><div class="small">${esc(dl.emblem)}</div></div>` : ""}
+        ${dl.rules?.length ? `<div class="lore-field"><div class="lore-label">문규 · 계율</div><div class="small">${dl.rules.map((r, i) => `${i + 1}. ${esc(r)}`).join("<br>")}</div></div>` : ""}
+        ${dl.originStory ? `<div class="lore-field"><div class="lore-label">개창 비화</div><div class="small">${esc(dl.originStory)}</div></div>` : ""}
+        ${dl.reputationNote ? `<div class="lore-field"><div class="lore-label">강호의 평가</div><div class="small">${esc(dl.reputationNote)}</div></div>` : ""}
+      </div>
+    `
+    : `
+      <div class="controls-inline" style="margin:8px 0 10px;">
+        <button class="btn-primary btn-sm" data-action="gen-sect-lore" data-sect-id="${esc(s.id)}">AI 문파 사료 상세 편찬</button>
+        <span class="small muted">기풍, 산문 묘사, 문양, 문규, 개창 비화를 생성해 영구 저장합니다.</span>
+      </div>
+    `;
 
   const relEntries = Object.entries(s.relations || {})
     .filter(([otherId]) => Boolean(state.sects?.[otherId]))
@@ -1520,7 +1725,7 @@ function openSectDetailModal(sectId, options = {}) {
 
   const actionRow =
     !s.isPlayer && s.status === "active"
-      ? `<div class="controls-inline" style="margin-bottom:10px;"><button class="btn-primary btn-sm" data-action="sect-match" data-sect-id="${esc(s.id)}">이 문파에 비무 신청 (3인 연승전)</button></div>`
+      ? `<div class="controls-inline" style="margin-bottom:8px;"><button class="btn-primary btn-sm" data-action="sect-match" data-sect-id="${esc(s.id)}">이 문파에 비무 신청 (3인 연승전)</button></div>`
       : "";
 
   const subtitleText = `${displayOrg(s.orgType)} · ${displayAlign(s.alignment)} · ${regName} · ${tierName} (지원 경지 ${REALM_NAMES[ceilingRank]})`;
@@ -1535,6 +1740,8 @@ function openSectDetailModal(sectId, options = {}) {
       ${s.lineage?.parentSectId ? ` | 모문파: ${sectLink(s.lineage.parentSectId, null, "link-btn-sub")}` : ""}
     </div>
     <div class="small muted" style="margin-top:3px;">시설: ${esc(facText)}</div>
+
+    ${loreSectionHtml}
 
     <div class="kv-grid">
       <div class="kv-item"><span class="stat-label">위상 / 지원 경지</span><strong>${esc(tierName)} (${esc(REALM_NAMES[ceilingRank])})</strong></div>
@@ -1568,7 +1775,7 @@ function openSectDetailModal(sectId, options = {}) {
 }
 
 // ---------------------------------------------------------
-// 상세 모달 3: 무공 상세
+// 상세 모달 3: 무공 상세 (+ AI 무학 해설서 편찬 버튼)
 // ---------------------------------------------------------
 function openArtDetailModal(artId, options = {}) {
   const a = state.martialArts?.[artId];
@@ -1600,6 +1807,44 @@ function openArtDetailModal(artId, options = {}) {
     .filter((l) => Array.isArray(l.refs?.artIds) && l.refs.artIds.includes(a.id))
     .slice()
     .reverse();
+
+  const dl = a.detailedLore;
+  const loreSectionHtml = dl
+    ? `
+      <div class="lore-box">
+        <div class="row" style="margin-bottom:6px;">
+          <strong class="small" style="color:var(--accent);">심층 무학 해설서 (AI 편찬 · ${calName()} ${dl.generatedAtYear || 1}년)</strong>
+          <button class="btn-sm" data-action="gen-art-lore" data-art-id="${esc(a.id)}">재편찬</button>
+        </div>
+        ${dl.qiPrinciple ? `<div class="lore-field"><div class="lore-label">운기조식 · 발경 원리</div><div class="small">${esc(dl.qiPrinciple)}</div></div>` : ""}
+        ${
+          dl.moveDetails?.length
+            ? `<div class="lore-field">
+                 <div class="lore-label">초식별 상세 전개</div>
+                 ${dl.moveDetails
+                   .map(
+                     (m, idx) => `
+                       <div class="move-detail-card">
+                         <div class="small"><strong>${idx + 1}초 · ${esc(m.name)}</strong></div>
+                         <div class="small muted" style="margin-top:2px;">${esc(m.motion)}</div>
+                         ${m.effect ? `<div class="small" style="color:var(--jade);margin-top:2px;">위력: ${esc(m.effect)}</div>` : ""}
+                       </div>
+                     `
+                   )
+                   .join("")}
+               </div>`
+            : ""
+        }
+        ${dl.weaknessAndCounter ? `<div class="lore-field"><div class="lore-label">약점 및 파훼법</div><div class="small">${esc(dl.weaknessAndCounter)}</div></div>` : ""}
+        ${dl.legacyNote ? `<div class="lore-field"><div class="lore-label">수련 유의사항 · 무림사적 가치</div><div class="small">${esc(dl.legacyNote)}</div></div>` : ""}
+      </div>
+    `
+    : `
+      <div class="controls-inline" style="margin:8px 0 10px;">
+        <button class="btn-primary btn-sm" data-action="gen-art-lore" data-art-id="${esc(a.id)}">AI 무학 해설서 상세 편찬</button>
+        <span class="small muted">운기 원리, 초식별 동작·위력, 약점과 파훼법을 생성해 영구 저장합니다.</span>
+      </div>
+    `;
 
   const movesHtml = (a.lore?.moves || []).length
     ? a.lore.moves.map((m, idx) => `<span class="badge">${idx + 1}초 · ${esc(m)}</span>`).join(" ")
@@ -1671,6 +1916,8 @@ function openArtDetailModal(artId, options = {}) {
       발원 세력: ${a.originSectId ? sectLink(a.originSectId, null, "link-btn-accent") : "재야 독자 창안"}
     </div>
     ${keywordsHtml ? `<div class="controls-inline" style="margin-top:6px;">${keywordsHtml}</div>` : ""}
+
+    ${loreSectionHtml}
 
     <div class="kv-grid">
       <div class="kv-item"><span class="stat-label">무공 등급</span><strong>${esc(realmName)}</strong></div>
@@ -1941,6 +2188,48 @@ document.addEventListener("click", async (e) => {
     openSectDetailModal(btn.dataset.sectId);
   } else if (action === "open-art-detail") {
     openArtDetailModal(btn.dataset.artId);
+  } else if (action === "gen-sect-lore") {
+    if (!getApiKey()) {
+      showNotice("AI 상세 편찬을 사용하려면 설정에서 Gemini API 키를 먼저 등록해 주세요.", true);
+      return;
+    }
+    const sectId = btn.dataset.sectId;
+    const res = await generateSectDetailWithAI(state, sectId);
+    if (!res.ok) {
+      showNotice(res.reason, true);
+      return;
+    }
+    saveState(state);
+    openSectDetailModal(sectId, { fromBack: true });
+    showNotice(`문파 사료 편찬 완료 (${res.model}).`);
+  } else if (action === "gen-char-lore") {
+    if (!getApiKey()) {
+      showNotice("AI 상세 편찬을 사용하려면 설정에서 Gemini API 키를 먼저 등록해 주세요.", true);
+      return;
+    }
+    const charId = btn.dataset.charId;
+    const res = await generateCharacterDetailWithAI(state, charId);
+    if (!res.ok) {
+      showNotice(res.reason, true);
+      return;
+    }
+    saveState(state);
+    openCharacterDetailModal(charId, { fromBack: true });
+    showNotice(`인물 열전 편찬 완료 (${res.model}).`);
+  } else if (action === "gen-art-lore") {
+    if (!getApiKey()) {
+      showNotice("AI 상세 편찬을 사용하려면 설정에서 Gemini API 키를 먼저 등록해 주세요.", true);
+      return;
+    }
+    const artId = btn.dataset.artId;
+    const res = await generateArtDetailWithAI(state, artId);
+    if (!res.ok) {
+      showNotice(res.reason, true);
+      return;
+    }
+    saveState(state);
+    openArtDetailModal(artId, { fromBack: true });
+    showNotice(`무학 해설서 편찬 완료 (${res.model}).`);
   } else if (action === "save-api-settings") {
     setApiKey(document.getElementById("input-api-key")?.value || "");
     setModelMode(document.getElementById("select-model-mode")?.value || "auto");
@@ -2146,7 +2435,6 @@ document.addEventListener("submit", async (e) => {
         submitBtn.disabled = true;
         submitBtn.textContent = "API가 새 차원의 무림을 창조 중...";
       }
-      showNotice("Gemini API가 새로운 차원의 무림과 1세대 무인들을 창조하고 있습니다...");
       const aiRes = await generateAlternateWorldWithAI({ themeHint });
       if (submitBtn) {
         submitBtn.disabled = false;
@@ -2169,6 +2457,47 @@ document.addEventListener("submit", async (e) => {
 
     closeSettingsModal();
     commitAndRender();
+    return;
+  }
+
+  if (e.target.id === "create-art-form") {
+    e.preventDefault();
+    const creatorId = document.getElementById("cr-creator")?.value;
+    const category = document.getElementById("cr-category")?.value;
+    const keywords = document
+      .getElementById("cr-keywords")
+      .value.split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 4);
+    const customName = document.getElementById("cr-name").value.trim();
+
+    const preview = getCreationPreview(state, creatorId, { category });
+    if (!preview.canCreate) {
+      showNotice(preview.reason, true);
+      return;
+    }
+
+    const res = createOriginalMartialArt(state, creatorId, { category, keywords, customName });
+    if (!res.ok) {
+      showNotice(res.reason, true);
+      return;
+    }
+
+    const rivalNote =
+      res.rivalCreations?.length > 0
+        ? ` (경쟁 문파 ${res.rivalCreations.map((r) => `${r.sect.name} '${r.art.name}'`).join(", ")} 연쇄 창안)`
+        : "";
+    showNotice(`${res.log.narrative}${rivalNote}`, !res.success);
+    commitAndRender();
+
+    if (res.success && res.newArt && !customName && getApiKey()) {
+      const aiRes = await enrichCreatedArtWithAI(state, res.newArt, res.log);
+      if (aiRes.ok) {
+        showNotice(`신규 1세대 독자 무공 '${aiRes.art.name}' 창안 완료.${rivalNote}`);
+        commitAndRender();
+      }
+    }
     return;
   }
 
@@ -2200,10 +2529,9 @@ document.addEventListener("submit", async (e) => {
     commitAndRender();
 
     if (res.success && res.newArt && !customName && getApiKey()) {
-      showNotice("신규 진화 비급의 명칭과 초식을 편찬 중입니다...");
       const aiRes = await enrichEvolvedArtWithAI(state, res.newArt, res.log);
       if (aiRes.ok) {
-        showNotice(`신규 절학 '${aiRes.art.name}'이(가) 장경각에 등재되었습니다.`);
+        showNotice(`신규 진화 절학 '${aiRes.art.name}'이(가) 장경각에 등재되었습니다.`);
         commitAndRender();
       }
     }
