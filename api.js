@@ -23,14 +23,28 @@ const STORAGE_KEYS = {
 
 const SEASONS = ["", "봄", "여름", "가을", "겨울"];
 const TIER_NAMES = ["초막", "지방문관", "일대명문", "대문파", "천하명문"];
+const POLICY_LABELS = {
+  balanced: "중용 유지",
+  strict: "엄격 수련",
+  mercantile: "실리 경영",
+  chivalrous: "의협 행보",
+  secluded: "은둔 자중"
+};
+const INTEGRITY_LABELS = {
+  intact: "완본",
+  fragmented: "잔결(일부 소실)",
+  lost: "실전(전승 단절)"
+};
+
 const API_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
 
 const SYSTEM_INSTRUCTION = [
-  "너는 완전히 독창적인 이차원 무림의 연대기 사관이자 세계 창조가다.",
-  "반드시 입력된 JSON의 차원명, 연호, 연도, 경지 상한, 인물, 문파, 승패 결과를 100% 사실로 고정하고 서술한다.",
+  "너는 완전히 독창적인 이차원 무림의 연대기 사관이자 정통 무협 소설가다.",
+  "반드시 입력된 JSON의 차원명, 연호, 연도, 경지 상한, 인물, 문파, 관계 수치, 실제 사건 기록, 승패 결과를 100% 사실로 고정하고 서술한다.",
+  "추상적이고 뻔한 미사여구 대신 눈앞에 그려지는 구체적 디테일(지형, 건축의 낡음, 흉터, 옷자락의 먼지, 칼날의 파열음, 감정의 골이 생긴 구체적 사건)로 살아 숨 쉬는 세계를 묘사하라.",
   "기존 한국·중국 전통 무협의 고유명사와 클리셰(구파일방, 오대세가, 세외오궁, 소림, 무당, 화산, 아미, 개방, 남궁, 당가, 모용, 제갈, 팽가, 황보, 천마신교, 혈교, 무림맹, 사파련, 하남·섬서·산동·사천·서역 등 현실 지명)를 절대 사용하지 마라.",
-  "불세출의 천재 출현, 700년 만의 자연경 대종사 탄생, 천하제일문파 추대 사건은 그 희소성과 역사적 무게가 드러나도록 장중하게 기록하라.",
-  "이모지, 현대적 유행어, 게임 시스템 용어(HP, 버프, 레벨, 티어 등)를 절대 쓰지 말고 간결하고 묵직한 한국어 무협 문체로 작성하라.",
+  "불세출의 천재 출현, 700년 만의 자연경 대종사 탄생, 천하제일문파 추대, 멸문 혈전은 그 무게가 전해지도록 묵직하게 기록하라.",
+  "이모지, 현대적 유행어, 게임 시스템 용어(HP, 스탯, 수치, 버프, 레벨, 티어, 턴 등)를 절대 쓰지 말고 정통 한국어 무협 문체로 작성하라.",
   "반드시 요청한 JSON 스키마 형식으로만 응답하라."
 ].join(" ");
 
@@ -41,6 +55,9 @@ const PRO_EVENT_TYPES = new Set([
   "order_reshuffled",
   "sect_founded",
   "sect_schism",
+  "sect_war",
+  "sect_extinct",
+  "sect_succession",
   "century_genius_born",
   "sect_tier_up",
   "tournament_concluded",
@@ -51,7 +68,18 @@ const PRO_EVENT_TYPES = new Set([
   "natural_realm_ascended",
   "supreme_sect_acclaimed",
   "supreme_sect_expired",
-  "art_created"
+  "art_created",
+  "clan_marriage",
+  "vassal_pledged",
+  "vassal_independent",
+  "diplomacy_mediated",
+  "secret_realm_opened",
+  "secret_realm_victory",
+  "secret_realm_defeat",
+  "serendipity_found",
+  "relic_crafted",
+  "disciple_betrayal",
+  "world_ranking_published"
 ]);
 
 let memoryApiKey = "";
@@ -226,8 +254,8 @@ export async function fetchAvailableModels(keyOverride = null) {
 async function callGeminiJSON({
   prompt,
   modelTier = "flash",
-  temperature = 0.75,
-  timeoutMs = 24000,
+  temperature = 0.8,
+  timeoutMs = 36000,
   loadingLabel = "사관이 기록을 편찬하고 있습니다",
   overrideModel = null,
   allowFallback = true
@@ -316,11 +344,24 @@ function safeParseJSON(text) {
 }
 
 // =========================================================
-// 3. 경량 컨텍스트 요약 추출기
+// 3. 심층 컨텍스트 추출기 (실제 외교 · 인맥 · 연대기 · 신물 · 노쇠 반영)
 // =========================================================
 function getAge(state, char) {
   const endYear = char.timeline?.deathYear ?? state.meta.worldYear;
   return Math.max(0, endYear - (char.timeline?.birthYear ?? 0));
+}
+
+function fullName(c) {
+  return c ? `${c.familyName || ""}${c.givenName || ""}` : "미상";
+}
+
+function relationLabel(score) {
+  const v = Number(score) || 0;
+  if (v >= 70) return "혈맹·세교";
+  if (v >= 30) return "우호 교류";
+  if (v <= -70) return "혈원·숙적";
+  if (v <= -30) return "경쟁·견제";
+  return "중립·관망";
 }
 
 function summarizeWorld(state, excludeIds = new Set()) {
@@ -345,17 +386,29 @@ function summarizeWorld(state, excludeIds = new Set()) {
 function summarizeChar(state, charId) {
   const c = state.characters?.[charId];
   if (!c) return null;
+  const sect = c.sectId ? state.sects?.[c.sectId] : null;
+  const master = c.masterId ? state.characters?.[c.masterId] : null;
   return {
     id: c.id,
-    name: `${c.familyName || ""}${c.givenName || ""}`,
+    name: fullName(c),
     title: c.title,
     age: getAge(state, c),
     status: c.status,
+    sectName: sect ? sect.name : "무소속",
     role: c.role,
     origin: c.origin,
+    recruitType:
+      c.recruitType === "founder" ? "개파조사" :
+      c.recruitType === "bloodline" ? "가문혈통" :
+      c.recruitType === "guest" ? "외부 초빙 객경" : "정통 입문 제자",
+    loyalty: c.loyalty ?? 75,
+    ambition: c.ambition ?? 50,
+    agingNote: (c.agingDecay || 0) >= 10 ? "고령 노쇠 진행 중" : (c.agingDecay || 0) > 0 ? "초기 노화" : "전성기 또는 성장기",
+    directMasterName: master ? fullName(master) : null,
     realm: REALM_NAMES[c.realm?.rankIndex ?? 0] || "삼류",
     isCenturyGenius: isCenturyGeniusChar(c),
     stats: { physique: c.stats?.physique, insight: c.stats?.insight, mind: c.stats?.mind },
+    feats: c.feats || { duelsWon: 0, commissionsDone: 0 },
     traits: c.traits || []
   };
 }
@@ -366,6 +419,10 @@ function summarizeSect(state, sectId) {
   const regionName = state.world?.regions?.[s.regionId]?.name || "중주";
   const isSupreme = Boolean(state.world?.supremeSect?.active && state.world.supremeSect.sectId === s.id);
   const dim = state.world?.dimension;
+  const suzerain = s.suzerainId ? state.sects?.[s.suzerainId] : null;
+  const vassals = (s.vassalIds || []).map((id) => state.sects?.[id]?.name).filter(Boolean);
+  const relics = (s.relicIds || []).map((id) => state.relics?.[id]?.name).filter(Boolean);
+
   return {
     id: s.id,
     name: s.name,
@@ -373,9 +430,13 @@ function summarizeSect(state, sectId) {
     alignment: dim?.alignmentLabels?.[s.alignment] || s.alignment,
     region: regionName,
     tierName: TIER_NAMES[s.tier] || "초막",
+    policy: POLICY_LABELS[s.policy] || "중용 유지",
     isSupremeSect: isSupreme,
     foundedYear: s.foundedYear,
-    generationCount: s.lineage?.generationCount ?? 1
+    generationCount: s.lineage?.generationCount ?? 1,
+    suzerainName: suzerain ? suzerain.name : null,
+    vassalNames: vassals,
+    relicNames: relics
   };
 }
 
@@ -387,12 +448,14 @@ function summarizeArt(state, artId) {
     name: a.name,
     category: a.category,
     realm: REALM_NAMES[a.rankIndex ?? 0] || "삼류",
+    integrity: INTEGRITY_LABELS[a.integrity] || "완본",
     generation: a.evolution?.generation ?? 1,
     keywords: a.evolution?.keywords || [],
     powerCoef: a.combat?.powerCoef,
     counterTags: a.combat?.counterTags || [],
     weakTags: a.combat?.weakTags || [],
-    moves: a.lore?.moves || []
+    moves: a.lore?.moves || [],
+    summary: a.lore?.summary || ""
   };
 }
 
@@ -400,8 +463,152 @@ function getRecentMajorHistory(state, excludeIds = new Set()) {
   const cal = state.world?.dimension?.calendarName || "신력";
   return (state.chronicle || [])
     .filter((log) => log.importance >= 3 && !excludeIds.has(log.id))
-    .slice(-3)
+    .slice(-4)
     .map((log) => `[${cal} ${log.year}년 ${SEASONS[log.season] || ""}] ${log.narrative}`);
+}
+
+function getSectDiplomaticContext(state, sectId) {
+  const s = state.sects?.[sectId];
+  if (!s) return [];
+
+  const cal = state.world?.dimension?.calendarName || "신력";
+  const allSects = Object.values(state.sects || {}).filter((o) => o.id !== sectId);
+
+  const candidates = allSects
+    .map((o) => {
+      const score = Number(s.relations?.[o.id] || 0);
+      const sameRegion = o.regionId === s.regionId && o.status === "active";
+      const isSuzerain = s.suzerainId === o.id;
+      const isVassal = (s.vassalIds || []).includes(o.id);
+      const isAllied = s.pacts?.[o.id] === "alliance";
+      const isParentOrBranch = s.lineage?.parentSectId === o.id || o.lineage?.parentSectId === s.id;
+      const sharedLogs = (state.chronicle || [])
+        .filter((l) => l.refs?.sectIds?.includes(sectId) && l.refs?.sectIds?.includes(o.id))
+        .slice(-3)
+        .map((l) => `[${cal} ${l.year}년] ${l.narrative}`);
+
+      const priority =
+        Math.abs(score) +
+        (isSuzerain || isVassal ? 80 : 0) +
+        (isAllied ? 70 : 0) +
+        (isParentOrBranch ? 90 : 0) +
+        (sameRegion ? 35 : 0) +
+        sharedLogs.length * 40;
+
+      return {
+        sect: o,
+        score,
+        sameRegion,
+        isSuzerain,
+        isVassal,
+        isAllied,
+        isParentOrBranch,
+        sharedLogs,
+        priority
+      };
+    })
+    .filter((x) => x.priority >= 20 || x.sect.status === "active")
+    .sort((a, b) => b.priority - a.priority)
+    .slice(0, 5);
+
+  return candidates.map((x) => ({
+    targetSectName: x.sect.name,
+    targetStatus: x.sect.status === "extinct" ? "멸문" : "활성",
+    targetAlignment: state.world?.dimension?.alignmentLabels?.[x.sect.alignment] || x.sect.alignment,
+    relationScore: x.score,
+    stance: x.isSuzerain
+      ? "종주 세력(의탁 중)"
+      : x.isVassal
+        ? "산하 속국 세력"
+        : x.isAllied
+          ? "혈맹·세교"
+          : x.isParentOrBranch
+            ? "모문파/분파 갈등 관계"
+            : relationLabel(x.score),
+    sameRegionConflict: x.sameRegion,
+    recordedEvents: x.sharedLogs
+  }));
+}
+
+function getCharacterConnectionContext(state, charId) {
+  const c = state.characters?.[charId];
+  if (!c) return { people: [], personalLogs: [] };
+
+  const cal = state.world?.dimension?.calendarName || "신력";
+  const sect = c.sectId ? state.sects?.[c.sectId] : null;
+  const map = new Map();
+
+  const addPerson = (other, tag) => {
+    if (!other || other.id === c.id) return;
+    const prev = map.get(other.id);
+    if (prev) {
+      if (!prev.tags.includes(tag)) prev.tags.push(tag);
+      return;
+    }
+    const oSect = other.sectId ? state.sects?.[other.sectId] : null;
+    map.set(other.id, {
+      name: fullName(other),
+      sectName: oSect ? oSect.name : "무소속",
+      role: other.role,
+      realm: REALM_NAMES[other.realm?.rankIndex ?? 0] || "삼류",
+      status: other.status === "dead" ? "고인" : "생존",
+      ambition: other.ambition,
+      loyalty: other.loyalty,
+      traits: other.traits || [],
+      tags: [tag]
+    });
+  };
+
+  if (c.masterId && state.characters?.[c.masterId]) {
+    addPerson(state.characters[c.masterId], "직속 사부");
+  }
+  if (c.mentorLegacyId && state.legacies?.[c.mentorLegacyId]?.sourceCharId) {
+    addPerson(state.characters[state.legacies[c.mentorLegacyId].sourceCharId], "유산 전승 선대");
+  }
+  for (const other of Object.values(state.characters || {})) {
+    if (other.masterId === c.id) addPerson(other, "직속 제자");
+  }
+  if (sect) {
+    if (sect.leaderId && sect.leaderId !== c.id) {
+      addPerson(state.characters?.[sect.leaderId], "현임 문파 수장");
+    }
+    const mates = Object.values(state.characters || {})
+      .filter((o) => o.sectId === sect.id && o.id !== c.id && o.status !== "dead")
+      .sort((a, b) => b.realm.rankIndex - a.realm.rankIndex || b.ambition - a.ambition)
+      .slice(0, 4);
+    for (const m of mates) {
+      addPerson(m, m.recruitType === "guest" ? "동문 객경" : "동문 사형제");
+    }
+
+    // 적대 문파 또는 동맹 문파 수장 1~2명
+    const notableSects = Object.entries(sect.relations || {})
+      .filter(([sid, sc]) => state.sects?.[sid]?.status === "active" && Math.abs(sc) >= 35)
+      .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))
+      .slice(0, 2);
+    for (const [sid, sc] of notableSects) {
+      const oSect = state.sects[sid];
+      if (oSect?.leaderId) {
+        addPerson(state.characters?.[oSect.leaderId], sc <= -35 ? `적대 세력(${oSect.name}) 수장` : `우호 세력(${oSect.name}) 수장`);
+      }
+    }
+  }
+
+  // 개인 연대기에서 함께 등장한 인물 추가
+  const personalLogs = (state.chronicle || [])
+    .filter((l) => l.refs?.charIds?.includes(charId))
+    .slice(-5);
+  for (const log of personalLogs) {
+    for (const oid of log.refs?.charIds || []) {
+      if (oid !== charId) {
+        addPerson(state.characters?.[oid], `연대기 인연(${log.type})`);
+      }
+    }
+  }
+
+  return {
+    people: Array.from(map.values()).slice(0, 7),
+    personalLogs: personalLogs.map((l) => `[${cal} ${l.year}년] ${l.narrative}`)
+  };
 }
 
 // =========================================================
@@ -433,9 +640,9 @@ export async function enrichEventsWithAI(state, events, options = {}) {
     : `- 세력명과 인물명은 입력된 그대로 유지하고 refinedSectName은 null로 두어라.`;
 
   const prompt = [
-    "아래 이차원 무림 연대기 사건들을 정통 무협 사서(史書) 문체로 다듬어라.",
+    "아래 이차원 무림 연대기 사건들을 정통 무협 사서(史書) 문체로 생생하게 다듬어라.",
     "작성 규칙:",
-    "- 각 사건의 narrative는 2~3문장(110~190자 내외)으로 간결하고 현장감 있게 작성한다.",
+    "- 각 사건의 narrative는 2~3문장(120~210자 내외)으로 사건의 원인, 현장감, 강호의 파장이 느껴지게 작성한다.",
     `- 반드시 '${cal} N년 계절' 시점과 입력된 인물·세력·결과를 정확히 반영한다.`,
     renameGuide,
     "- 출력 JSON 형식:",
@@ -449,7 +656,7 @@ export async function enrichEventsWithAI(state, events, options = {}) {
   const result = await callGeminiJSON({
     prompt,
     modelTier: options.modelTier || (needsPro ? "pro" : "flash"),
-    temperature: 0.75,
+    temperature: 0.78,
     loadingLabel: `대사건 ${targets.length}건을 연대기에 기록 중입니다`
   });
 
@@ -498,7 +705,7 @@ export async function enrichEventsWithAI(state, events, options = {}) {
 }
 
 // =========================================================
-// 5. 진화(개량) 비급 작명 · 초식 · 해설 생성
+// 5. 진화(개량) 및 백지 신규 창안 비급 작명 · 초식 · 해설 생성
 // =========================================================
 export async function enrichEvolvedArtWithAI(state, newArt, log = null, options = {}) {
   if (!newArt || !state.martialArts?.[newArt.id]) {
@@ -522,12 +729,12 @@ export async function enrichEvolvedArtWithAI(state, newArt, log = null, options 
   const prompt = [
     "고수가 기존 무공을 개량·진화시켜 창안한 신규 무공 비급의 설정을 작성하라.",
     "작성 규칙:",
-    "- name: keywords와 category, 차원의 기풍이 자연스럽게 녹아든 독창적 무협 비급명(3~8자).",
-    "- summary: 원본 무공(parentArt)의 어떤 한계를 어떻게 극복했는지, counterTags에 강하고 weakTags에 주의해야 하는 실전 특징을 담아 2문장으로 작성.",
-    "- moves: 해당 경지와 계열에 어울리는 대표 초식명 3~4개 배열(부연 설명 없이 순수 초식명만 3~7자).",
-    "- narrative: 이 비급의 창안을 알리는 연대기 1~2문장(연호·연도·계절, 창안자, 새 비급명 포함).",
+    "- name: keywords와 category, 차원의 기풍이 녹아든 독창적 무협 비급명(3~8자).",
+    "- summary: 원본 무공(parentArt)의 어떤 한계를 어떻게 극복했는지, counterTags에 강하고 weakTags에 주의해야 하는 실전 특징을 담아 2~3문장으로 구체적으로 작성.",
+    "- moves: 해당 경지와 계열에 어울리는 대표 초식명 3~4개 배열(순수 초식명만 3~7자).",
+    "- narrative: 이 비급의 창안을 알리는 연대기 2문장(연호·연도·계절, 창안자, 새 비급명 포함).",
     "- 출력 JSON 형식:",
-    '  { "name": "비급명", "summary": "해설 2문장", "moves": ["초식1", "초식2", "초식3"], "narrative": "연대기 기록" }',
+    '  { "name": "비급명", "summary": "해설", "moves": ["초식1", "초식2", "초식3"], "narrative": "연대기 기록" }',
     "",
     "입력 데이터:",
     JSON.stringify(payload)
@@ -544,9 +751,6 @@ export async function enrichEvolvedArtWithAI(state, newArt, log = null, options 
   return applyArtEnrichment(state, newArt.id, log, result.data, result.model);
 }
 
-// =========================================================
-// 5-B. 백지 신규 창안 비급 작명 · 초식 · 해설 생성
-// =========================================================
 export async function enrichCreatedArtWithAI(state, newArt, log = null, options = {}) {
   if (!newArt || !state.martialArts?.[newArt.id]) {
     return { ok: false, reason: "대상 비급 데이터를 찾을 수 없습니다." };
@@ -566,11 +770,11 @@ export async function enrichCreatedArtWithAI(state, newArt, log = null, options 
     "고수가 기존 무공에 의존하지 않고 백지에서 완전히 독자적인 1세대 원전 무공을 창안했다.",
     "작성 규칙:",
     "- name: keywords와 category, 창안자의 성향, 이 차원의 분위기가 녹아든 독창적 비급명(3~8자).",
-    "- summary: 이 무공이 어떤 깨달음과 운용 원리에서 탄생했는지, 실전 강점(counterTags)을 담아 2문장으로 작성.",
+    "- summary: 이 무공이 어떤 영감과 운용 원리에서 탄생했는지, 실전 강점(counterTags)을 담아 2~3문장으로 구체적으로 작성.",
     "- moves: 대표 초식명 3~4개 배열(순수 초식명만 3~7자).",
-    "- narrative: 이 독자 무공의 창안을 알리는 연대기 1~2문장(연호·연도·계절, 문파, 창안자, 새 비급명 포함).",
+    "- narrative: 이 독자 무공의 창안을 알리는 연대기 2문장(연호·연도·계절, 문파, 창안자, 새 비급명 포함).",
     "- 출력 JSON 형식:",
-    '  { "name": "비급명", "summary": "해설 2문장", "moves": ["초식1", "초식2", "초식3"], "narrative": "연대기 기록" }',
+    '  { "name": "비급명", "summary": "해설", "moves": ["초식1", "초식2", "초식3"], "narrative": "연대기 기록" }',
     "",
     "입력 데이터:",
     JSON.stringify(payload)
@@ -611,48 +815,86 @@ function applyArtEnrichment(state, artId, log, data, model) {
 }
 
 // =========================================================
-// 6. 문파 비무 전투 서사 생성
+// 6. 본격 무협 소설급 비무 · 전면전 · 비경 쟁탈전 전투씬 서술
 // =========================================================
 export async function enrichSectMatchWithAI(state, matchResult, options = {}) {
   if (!matchResult?.ok || !matchResult.log) {
-    return { ok: false, reason: "유효한 문파 비무 결과가 아닙니다." };
+    return { ok: false, reason: "유효한 전투 결과가 아닙니다." };
   }
 
+  const battleKind = options.battleKind || (matchResult.log.type === "sect_war" ? "war" : "match");
   const sectIds = matchResult.log.refs?.sectIds || [];
+
+  // 두 문파 간 기존 관계와 사연까지 함께 전달해 전투의 감정선을 살림
+  const sectA = sectIds[0] ? state.sects?.[sectIds[0]] : null;
+  const sectB = sectIds[1] ? state.sects?.[sectIds[1]] : null;
+  const pairRelationScore = sectA && sectB ? Number(sectA.relations?.[sectB.id] || 0) : 0;
+
   const payload = {
     worldContext: summarizeWorld(state, new Set([matchResult.log.id])),
+    battleKind,
+    pairRelation: sectA && sectB ? `${sectA.name} ↔ ${sectB.name} (${relationLabel(pairRelationScore)})` : null,
     sects: sectIds.map((id) => summarizeSect(state, id)).filter(Boolean),
     winnerSectName: matchResult.winnerSectName,
     loserSectName: matchResult.loserSectName,
-    mode: matchResult.log.outcome?.mode,
+    outcomeSummary: matchResult.log.outcome || {},
     matches: (matchResult.matches || []).map((m) => {
       const snap = m.powerSnapshot || {};
-      const matchupNotes = Object.values(snap)
-        .filter((s) => s?.matchup?.countered?.length > 0)
-        .map((s) => `${s.primaryArtName}(상성 우위: ${s.matchup.countered.join(", ")})`);
+      const fighters = Object.entries(snap).map(([cid, s]) => {
+        const ch = state.characters?.[cid];
+        return {
+          name: ch ? fullName(ch) : cid,
+          realm: REALM_NAMES[ch?.realm?.rankIndex ?? 0] || "삼류",
+          age: ch ? getAge(state, ch) : null,
+          aging: (ch?.agingDecay || 0) >= 10 ? "노쇠한 노고수" : null,
+          traits: ch?.traits || [],
+          primaryArt: s.primaryArtName,
+          matchupCountered: s?.matchup?.countered || [],
+          matchupWeakened: s?.matchup?.weakened || [],
+          usedRelic: (s?.breakdown?.relicBonus || 0) > 0
+        };
+      });
 
       return {
         matchNo: m.matchNo,
         fighterA: m.fighterA,
         fighterB: m.fighterB,
         winner: m.winnerName,
+        loser: m.loserName,
+        lethalKill: Boolean(m.lethalKill),
         roundsPlayed: m.roundsPlayed,
-        keyRounds: (m.rounds || [])
-          .slice(-2)
-          .map((r) => `${r.round}합 ${r.dominant}의 ${r.usedArt} 공세`),
-        matchupNotes
+        fighters,
+        roundFlow: (m.rounds || []).map((r) => ({
+          round: r.round,
+          dominant: r.dominant,
+          usedArt: r.usedArt,
+          summary: r.summary
+        }))
       };
     })
   };
 
+  const toneGuide =
+    battleKind === "war"
+      ? "생사를 건 전면 문파 혈전이다. 살기, 전사자(lethalKill), 산문이 불타거나 신물·비급이 탈취되는 처절한 현장감을 생생하게 그려라."
+      : battleKind === "secret_realm"
+        ? "고대 비경과 천지영약을 두고 벌이는 치열한 쟁탈전이다. 신비로운 비경의 지형과 영기 속에서 펼쳐지는 공방을 그려라."
+        : battleKind === "crisis"
+          ? "천하의 운명을 건 위기 전선의 결전이다. 비장하고 압도적인 전장의 열기를 담아라."
+          : "자존심과 명성을 건 정식 문파 비무다. 고수들의 기세 대결, 초식의 궤적, 상성 공방의 묘미를 치밀하게 그려라.";
+
   const prompt = [
-    "아래 세력 비무 결과를 바탕으로 연대기에 남길 비무 기록을 작성하라.",
+    "아래 전투 데이터를 바탕으로 정통 무협 소설의 한 장면 같은 박진감 넘치는 전투 서사를 작성하라.",
+    toneGuide,
     "작성 규칙:",
-    "- 입력된 각 대전의 승자, 사용 무공, 상성 우위(matchupNotes), 최종 승리 세력을 절대 왜곡하지 마라.",
-    "- narrative: 전체 비무의 결정적 승부처와 승패를 3문장(160~240자)의 정통 무협 문체로 작성.",
-    "- highlight: 가장 치열했던 한 장면을 1문장(50자 내외)으로 요약.",
+    "- 입력된 각 대전의 승자·패자, 사용 무공과 초식명, 상성 우위/불리, 노쇠/신물 여부, 전사자 여부를 절대 왜곡하지 마라.",
+    "- '누가 이겼다' 식의 건조한 요약을 피하고, 실제 동작(보법, 병기의 궤적, 검기·장풍의 충돌, 호흡의 흐트러짐, 지면이 패이는 소리, 관중이나 문도들의 탄성)을 세밀하게 묘사하라.",
+    "- battleScene: 4~5개 문단(총 650~1,050자 내외, 문단은 줄바꿈 두 번 \\n\\n으로 구분). 대치 → 초반 탐색전과 초식 공방 → 상성이나 기세가 갈리는 절정의 한 합 → 결말과 여운 순서로 써라.",
+    "- narrative: 연대기 목록에 한눈에 들어올 2~3문장(130~200자)의 정통 사서 요약.",
+    "- highlight: 전투에서 가장 전율 돋는 결정적 찰나를 담은 1문장(50~70자).",
+    "- aftermath: 전투가 끝난 직후 두 세력(또는 당사자들) 사이에 남은 감정의 여파와 향후 관계 변화 예고 2문장.",
     "- 출력 JSON 형식:",
-    '  { "narrative": "비무 연대기", "highlight": "명장면 1줄" }',
+    '  { "narrative": "연대기 요약", "highlight": "명장면 1줄", "battleScene": "본격 전투씬(문단 구분)", "aftermath": "전투 후 여파" }',
     "",
     "입력 데이터:",
     JSON.stringify(payload)
@@ -661,17 +903,25 @@ export async function enrichSectMatchWithAI(state, matchResult, options = {}) {
   const result = await callGeminiJSON({
     prompt,
     modelTier: options.modelTier || "pro",
-    temperature: 0.75,
-    loadingLabel: "비무 대전의 공방 서사를 기록 중입니다"
+    temperature: 0.85,
+    timeoutMs: 42000,
+    loadingLabel: "고수들의 합(合)과 초식 공방을 전투씬으로 집필 중입니다"
   });
 
   if (!result.ok) return result;
 
-  if (typeof result.data?.narrative === "string" && result.data.narrative.trim().length > 15) {
-    matchResult.log.narrative = result.data.narrative.trim();
+  const data = result.data || {};
+  if (typeof data.narrative === "string" && data.narrative.trim().length > 15) {
+    matchResult.log.narrative = data.narrative.trim();
   }
-  if (typeof result.data?.highlight === "string" && result.data.highlight.trim().length > 5) {
-    matchResult.log.outcome.highlight = result.data.highlight.trim();
+  if (typeof data.highlight === "string" && data.highlight.trim().length > 5) {
+    matchResult.log.outcome.highlight = data.highlight.trim();
+  }
+  if (typeof data.battleScene === "string" && data.battleScene.trim().length > 40) {
+    matchResult.log.outcome.battleScene = data.battleScene.trim();
+  }
+  if (typeof data.aftermath === "string" && data.aftermath.trim().length > 10) {
+    matchResult.log.outcome.aftermath = data.aftermath.trim();
   }
 
   return { ok: true, log: matchResult.log, model: result.model };
@@ -757,7 +1007,7 @@ export async function generateAlternateWorldWithAI(options = {}) {
     prompt,
     modelTier: options.modelTier || "pro",
     temperature: 0.95,
-    timeoutMs: 45000,
+    timeoutMs: 48000,
     loadingLabel: "새로운 차원의 무림과 1세대 고수들을 창조 중입니다"
   });
 
@@ -766,7 +1016,7 @@ export async function generateAlternateWorldWithAI(options = {}) {
 }
 
 // =========================================================
-// 8. 버튼 호출(On-Demand) 초상세 편찬 3종 (영구 캐싱)
+// 8. 버튼 호출(On-Demand) 초상세 살아있는 사료 편찬 3종 (영구 캐싱)
 // =========================================================
 export async function generateSectDetailWithAI(state, sectId) {
   const s = state.sects?.[sectId];
@@ -774,27 +1024,50 @@ export async function generateSectDetailWithAI(state, sectId) {
 
   const founder = s.lineage?.founderId ? summarizeChar(state, s.lineage.founderId) : null;
   const leader = s.leaderId ? summarizeChar(state, s.leaderId) : null;
+  const keyMembers = Object.values(state.characters || {})
+    .filter((c) => c.sectId === s.id && c.status !== "dead")
+    .sort((a, b) => b.realm.rankIndex - a.realm.rankIndex || b.ambition - a.ambition)
+    .slice(0, 6)
+    .map((c) => summarizeChar(state, c.id));
   const arts = (s.ownedArtIds || []).map((id) => summarizeArt(state, id)).filter(Boolean);
+  const diplomacy = getSectDiplomaticContext(state, sectId);
+  const sectLogs = (state.chronicle || [])
+    .filter((l) => l.refs?.sectIds?.includes(sectId))
+    .slice(-5)
+    .map((l) => `[${state.world?.dimension?.calendarName || "신력"} ${l.year}년] ${l.narrative}`);
 
   const payload = {
     worldContext: summarizeWorld(state),
     sect: summarizeSect(state, sectId),
     founder,
     leader,
-    arts
+    keyMembers,
+    arts,
+    diplomacy,
+    sectLogs
   };
 
   const prompt = [
-    "아래 이차원 무림의 세력(문파·혈족·결사·교단)에 대한 깊이 있는 설정집(사료)을 편찬하라.",
-    "입력된 거점, 성향, 개파조사, 소장 무공과 모순되지 않게 구체적으로 묘사할 것.",
+    "아래 이차원 무림의 세력이 진짜로 살아 숨 쉬는 곳처럼 느껴지도록 초상세 문파 사료를 편찬하라.",
+    "입력된 거점, 위상, 방침, 개파조사, 생존 문도(정통 입문생 vs 외부 객경), 소장 비급, 신물, 그리고 diplomacy 배열의 실제 타 문파 관계와 기록된 사건을 빠짐없이 반영할 것.",
+    "특히 diplomaticChronicles는 diplomacy에 등장하는 타 문파들과 왜 사이가 좋은지/나쁜지 구체적인 사건(상권 다툼, 옛 비무의 앙금, 목숨을 구해준 은혜, 산하 공납의 굴욕, 동맹 혈전 등)을 생생하게 써라. diplomacy가 비어있다면 강호 주변 세력들과의 첫 접촉 분위기를 1건 작성하라.",
     "출력 JSON 형식:",
     JSON.stringify({
-      motto: "문파의 핵심 기풍·가훈 1문장",
-      sanctuary: "본산(산문·저택·거점)의 지형과 건축 분위기 묘사 2~3문장",
-      emblem: "문파를 상징하는 문양·깃발·복식 특징 1~2문장",
-      rules: ["문규/계율 1", "문규/계율 2", "문규/계율 3"],
-      originStory: "개창 당시의 비화와 세력이 뿌리내린 배경 2~3문장",
-      reputationNote: "강호인들이 이 세력을 평가하는 시선과 소문 1~2문장"
+      motto: "문파의 핵심 기풍·가훈과 그 안에 담긴 철학 2문장",
+      sanctuary: "본산(산문·저택·거점)의 지형, 계절감, 건축의 세월감, 수성 구조 묘사 3문장",
+      dailyLife: "문파의 살아있는 일상 풍경(새벽 연무장 소리, 밥 짓는 연기, 제자들의 훈련과 쉬는 모습, 재정 상태가 드러나는 생활상) 3문장",
+      emblem: "문파의 상징 문양, 깃발, 문도들의 복식과 병기 특징 2문장",
+      rules: ["문규 1 (위반 시 징계 포함)", "문규 2 (위반 시 징계 포함)", "문규 3 (위반 시 징계 포함)"],
+      hierarchyAndPolitics: "현재 생존한 수장·원로·객경·어린 제자들 사이의 실제 내부 분위기, 은근한 권력 구도나 세대 갈등 묘사 2~3문장",
+      originStory: "개창 당시의 절박했던 비화와 현재 위상까지 걸어온 굴곡 3문장",
+      diplomaticChronicles: [
+        {
+          targetSectName: "상대 문파명",
+          stance: "혈맹·세교 / 우호 / 경쟁 / 혈원·숙적 등",
+          incident: "왜 사이가 좋거나 나쁜지, 결정적 계기가 된 과거 사건과 현재 시선 2~3문장"
+        }
+      ],
+      reputationNote: "강호 객잔과 무림인들 사이에서 오가는 이 문파에 대한 솔직한 평판과 이면의 소문 2문장"
     }),
     "",
     "입력 데이터:",
@@ -805,18 +1078,32 @@ export async function generateSectDetailWithAI(state, sectId) {
     prompt,
     modelTier: "pro",
     temperature: 0.85,
-    loadingLabel: `'${s.name}'의 문파 사료를 상세 편찬 중입니다`
+    timeoutMs: 42000,
+    loadingLabel: `'${s.name}'의 살아있는 문파 사료와 외교 비사를 편찬 중입니다`
   });
 
   if (!result.ok) return result;
 
+  const d = result.data || {};
+  const rawDip = Array.isArray(d.diplomaticChronicles) ? d.diplomaticChronicles : [];
+
   s.detailedLore = {
-    motto: String(result.data?.motto || "").trim(),
-    sanctuary: String(result.data?.sanctuary || "").trim(),
-    emblem: String(result.data?.emblem || "").trim(),
-    rules: Array.isArray(result.data?.rules) ? result.data.rules.map((r) => String(r || "").trim()).filter(Boolean).slice(0, 4) : [],
-    originStory: String(result.data?.originStory || "").trim(),
-    reputationNote: String(result.data?.reputationNote || "").trim(),
+    motto: String(d.motto || "").trim(),
+    sanctuary: String(d.sanctuary || "").trim(),
+    dailyLife: String(d.dailyLife || "").trim(),
+    emblem: String(d.emblem || "").trim(),
+    rules: Array.isArray(d.rules) ? d.rules.map((r) => String(r || "").trim()).filter(Boolean).slice(0, 4) : [],
+    hierarchyAndPolitics: String(d.hierarchyAndPolitics || "").trim(),
+    originStory: String(d.originStory || "").trim(),
+    diplomaticChronicles: rawDip
+      .filter((x) => x && x.targetSectName)
+      .slice(0, 5)
+      .map((x) => ({
+        targetSectName: String(x.targetSectName).trim(),
+        stance: String(x.stance || "").trim(),
+        incident: String(x.incident || "").trim()
+      })),
+    reputationNote: String(d.reputationNote || "").trim(),
     generatedAtYear: state.meta.worldYear
   };
 
@@ -829,24 +1116,39 @@ export async function generateCharacterDetailWithAI(state, charId) {
 
   const sect = c.sectId ? summarizeSect(state, c.sectId) : null;
   const arts = Object.keys(c.learnedArts || {}).map((id) => summarizeArt(state, id)).filter(Boolean);
+  const conn = getCharacterConnectionContext(state, charId);
 
   const payload = {
     worldContext: summarizeWorld(state),
     character: summarizeChar(state, charId),
     sect,
-    arts
+    arts,
+    surroundingPeople: conn.people,
+    personalLogs: conn.personalLogs
   };
 
   const prompt = [
-    "아래 이차원 무림 인물의 열전(인물지)을 상세하게 편찬하라.",
-    "나이, 경지, 능력치, 특성, 습득 무공, 소속을 바탕으로 입체적인 인간상을 그릴 것.",
+    "아래 이차원 무림 인물이 진짜 살아있는 인간처럼 느껴지도록 초상세 인물 열전을 편찬하라.",
+    "나이, 노쇠 여부, 경지, 입문 유형(정통 제자 vs 외부 객경), 충성도, 야망, 특성, 습득 무공을 모순 없이 녹여내라.",
+    "특히 relationships에는 surroundingPeople에 있는 실제 주변 인물(사부, 제자, 수장, 동문, 적대 세력 수장 등) 중에서 누구를 좋아하고 존경하는지, 누구를 꺼리거나 질투·증오하는지 구체적인 사건과 감정선을 담아 2~4명 작성하라.",
     "출력 JSON 형식:",
     JSON.stringify({
-      appearance: "외모, 체격, 눈빛, 주로 걸치는 복식과 병기 묘사 2문장",
-      temperament: "평소 말투, 기질, 사람들을 대하는 태도 2문장",
-      martialPhilosophy: "무공을 대하는 철학과 전투 시 즐겨 쓰는 스타일 2문장",
-      anecdote: "강호에 회자되거나 문파 내에 전해지는 대표 일화 2~3문장",
-      flaw: "이 인물이 지닌 인간적 결함이나 약점 1~2문장"
+      appearance: "외모, 체격, 손의 굳은살이나 흉터, 눈빛, 즐겨 입는 복식과 병기의 세밀한 묘사 2~3문장",
+      habitsAndVoice: "말투의 결, 무의식적 버릇, 수련 외의 사소한 취향(차·술·서화 등) 2문장",
+      quote: "이 인물의 성격이 한 번에 드러나는 대표적인 실제 대사 1줄 (따옴표 없이)",
+      temperament: "겉으로 드러나는 태도와 속마음의 차이, 충성심과 야망이 만드는 내면 갈등 2~3문장",
+      martialPhilosophy: "무공을 대하는 철학, 전투 시 선호하는 거리와 승부 습관 2~3문장",
+      lifeStory: "어린 시절이나 입문 전의 배경, 인생을 바꾼 결정적 계기 2~3문장",
+      anecdote: "강호나 문파 내에 회자되는 생생하고 구체적인 일화 2~3문장",
+      relationships: [
+        {
+          targetName: "상대 인물 이름",
+          relationType: "사부 / 제자 / 동문 / 경쟁자 / 숙적 등",
+          feeling: "경애 / 애틋함 / 경계 / 질투 / 깊은 원한 등",
+          reason: "왜 이 사람을 좋아하거나 싫어하게 되었는지 구체적 계기와 현재 태도 2문장"
+        }
+      ],
+      flaw: "이 인물이 지닌 인간적 결함, 치명적 약점, 혹은 아무에게도 말하지 못한 욕망 2문장"
     }),
     "",
     "입력 데이터:",
@@ -857,17 +1159,33 @@ export async function generateCharacterDetailWithAI(state, charId) {
     prompt,
     modelTier: "pro",
     temperature: 0.85,
-    loadingLabel: `'${c.familyName}${c.givenName}'의 인물 열전을 상세 편찬 중입니다`
+    timeoutMs: 42000,
+    loadingLabel: `'${fullName(c)}'의 생애와 인간관계를 상세 편찬 중입니다`
   });
 
   if (!result.ok) return result;
 
+  const d = result.data || {};
+  const rawRels = Array.isArray(d.relationships) ? d.relationships : [];
+
   c.detailedLore = {
-    appearance: String(result.data?.appearance || "").trim(),
-    temperament: String(result.data?.temperament || "").trim(),
-    martialPhilosophy: String(result.data?.martialPhilosophy || "").trim(),
-    anecdote: String(result.data?.anecdote || "").trim(),
-    flaw: String(result.data?.flaw || "").trim(),
+    appearance: String(d.appearance || "").trim(),
+    habitsAndVoice: String(d.habitsAndVoice || "").trim(),
+    quote: String(d.quote || "").trim(),
+    temperament: String(d.temperament || "").trim(),
+    martialPhilosophy: String(d.martialPhilosophy || "").trim(),
+    lifeStory: String(d.lifeStory || "").trim(),
+    anecdote: String(d.anecdote || "").trim(),
+    relationships: rawRels
+      .filter((r) => r && r.targetName)
+      .slice(0, 5)
+      .map((r) => ({
+        targetName: String(r.targetName).trim(),
+        relationType: String(r.relationType || "").trim(),
+        feeling: String(r.feeling || "").trim(),
+        reason: String(r.reason || "").trim()
+      })),
+    flaw: String(d.flaw || "").trim(),
     generatedAtYear: state.meta.worldYear
   };
 
@@ -881,26 +1199,39 @@ export async function generateArtDetailWithAI(state, artId) {
   const creator = a.creatorId ? summarizeChar(state, a.creatorId) : null;
   const sect = a.originSectId ? summarizeSect(state, a.originSectId) : null;
   const parent = a.evolution?.parentArtId ? summarizeArt(state, a.evolution.parentArtId) : null;
+  const learners = Object.values(state.characters || {})
+    .filter((c) => Boolean(c.learnedArts?.[a.id]))
+    .slice(0, 4)
+    .map((c) => `${fullName(c)}(${REALM_NAMES[c.realm?.rankIndex ?? 0]}, 숙련 ${c.learnedArts[a.id].mastery}%)`);
 
   const payload = {
     worldContext: summarizeWorld(state),
     art: summarizeArt(state, artId),
     creator,
     sect,
-    parentArt: parent
+    parentArt: parent,
+    notableLearners: learners
   };
 
   const prompt = [
-    "아래 무공 비급의 심층 무학 해설서를 편찬하라.",
-    "입력된 초식명(moves), 계열, 상성(counterTags/weakTags), 창안자 정보를 충실히 반영할 것.",
+    "아래 무공 비급이 실제로 존재하는 전설적 무학서처럼 느껴지도록 초상세 무학 해설서를 편찬하라.",
+    "입력된 초식명(moves), 계열, 완본/잔결/실전 여부(integrity), 상성(counterTags/weakTags), 원류 무공(parentArt), 창안자 정보를 모두 녹여내라.",
     "출력 JSON 형식:",
     JSON.stringify({
-      qiPrinciple: "내공 운용(운기조식)과 발경 원리 2~3문장",
+      originAndMyth: "창안자가 어떤 자연 현상이나 사투에서 영감을 얻어 이 무공을 만들었는지(잔결/실전이라면 훼손된 비화 포함) 2~3문장",
+      qiPrinciple: "단전에서 시작해 경맥을 도는 구체적인 운기조식 흐름, 호흡법, 발경 원리 3문장",
+      visualAura: "이 무공을 펼쳤을 때 나타나는 검기·장풍의 빛깔, 공기 파열음, 주변 먼지·초목이 반응하는 감각적 묘사 2~3문장",
       moveDetails: [
-        { name: "초식명", motion: "동작과 검로/권로 묘사 1~2문장", effect: "실전 위력과 전술적 용도 1문장" }
+        {
+          name: "초식명",
+          stance: "기수식(시작 자세와 중심 이동) 1문장",
+          motion: "병기·손발의 궤적과 변화 과정 2문장",
+          effect: "실전 타격감, 파괴력, 적의 방어를 무너뜨리는 원리 1~2문장"
+        }
       ],
-      weaknessAndCounter: "이 무공의 취약점(weakTags 반영)과 고수들이 파훼를 시도하는 방식 2문장",
-      legacyNote: "수련 시 주의할 점(주화입마 위험 등)과 비급의 무림사적 가치 1~2문장"
+      trainingProcess: "입문부터 대성까지의 수련 난관, 몸에 나타나는 징후, 잘못 익혔을 때의 주화입마 부작용 2~3문장",
+      weaknessAndCounter: "weakTags에 취약한 구조적 이유와 절정 고수들이 이 무공을 파훼하려 할 때 노리는 빈틈 2~3문장",
+      legacyNote: "강호 무림사에서의 위상과 후대 무인들의 평가 2문장"
     }),
     "",
     "입력 데이터:",
@@ -911,24 +1242,30 @@ export async function generateArtDetailWithAI(state, artId) {
     prompt,
     modelTier: "pro",
     temperature: 0.85,
-    loadingLabel: `'${a.name}'의 심층 무학 해설서를 편찬 중입니다`
+    timeoutMs: 42000,
+    loadingLabel: `'${a.name}'의 초식 궤적과 운기 비결을 상세 편찬 중입니다`
   });
 
   if (!result.ok) return result;
 
-  const rawMoves = Array.isArray(result.data?.moveDetails) ? result.data.moveDetails : [];
+  const d = result.data || {};
+  const rawMoves = Array.isArray(d.moveDetails) ? d.moveDetails : [];
   a.detailedLore = {
-    qiPrinciple: String(result.data?.qiPrinciple || "").trim(),
+    originAndMyth: String(d.originAndMyth || "").trim(),
+    qiPrinciple: String(d.qiPrinciple || "").trim(),
+    visualAura: String(d.visualAura || "").trim(),
     moveDetails: rawMoves
       .filter((m) => m && m.name)
       .slice(0, 4)
       .map((m) => ({
         name: String(m.name).trim(),
+        stance: String(m.stance || "").trim(),
         motion: String(m.motion || "").trim(),
         effect: String(m.effect || "").trim()
       })),
-    weaknessAndCounter: String(result.data?.weaknessAndCounter || "").trim(),
-    legacyNote: String(result.data?.legacyNote || "").trim(),
+    trainingProcess: String(d.trainingProcess || "").trim(),
+    weaknessAndCounter: String(d.weaknessAndCounter || "").trim(),
+    legacyNote: String(d.legacyNote || "").trim(),
     generatedAtYear: state.meta.worldYear
   };
 
