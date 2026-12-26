@@ -17,7 +17,7 @@ export const FACILITY_CONFIG = {
     baseCost: 220,
     costScale: 1.75,
     minRepPerLevel: 35,
-    desc: "무공 개량(진화) 성공률 및 최대 진화 세대 상한 확장"
+    desc: "무공 신규 창안 · 개량(진화) 성공률 및 최대 진화 세대 상한 확장"
   },
   apothecary: {
     name: "약방",
@@ -37,6 +37,17 @@ export const FACILITY_CONFIG = {
   }
 };
 
+export const MARTIAL_ART_CATEGORIES = [
+  "검법",
+  "도법",
+  "창법",
+  "장법",
+  "수법",
+  "암기",
+  "보법",
+  "심법"
+];
+
 // 무공 계열별 기본 상성 태그 (combat.js 상성 계산에 반영)
 const CATEGORY_MATCHUP_PRESET = {
   검법: { counterTags: ["중병기", "장법"], weakTags: ["호신강기", "암기"] },
@@ -55,9 +66,17 @@ function clamp(val, min, max) {
   return Math.max(min, Math.min(max, val));
 }
 
+function pick(arr) {
+  return arr[Math.floor(Math.random() * arr.length)];
+}
+
 function fullName(char) {
   if (!char) return "미상";
   return `${char.familyName || ""}${char.givenName || ""}`;
+}
+
+function getCal(state) {
+  return state.world?.dimension?.calendarName || "신력";
 }
 
 function nextId(state, prefix) {
@@ -105,7 +124,6 @@ export function trainDisciple(state, charId, options = {}) {
     return { ok: false, reason: `${fullName(char)}은(는) 현재 수련 가능한 상태가 아닙니다(${char.status}).` };
   }
 
-  // focus: "balanced" | "realm" | "art"
   const focus = options.focus || "balanced";
   const eff = getEffectiveStats(state, char);
   const trainingLv = Number(sect.facilities?.trainingGround) || 0;
@@ -323,6 +341,7 @@ export function recruitWanderer(state, targetCharId, options = {}) {
   sect.resources.silver = Math.max(0, sect.resources.silver - spentSilver);
 
   const year = state.meta.worldYear;
+  const cal = getCal(state);
   const seasonText = SEASONS[state.meta.season] || "";
   const name = fullName(target);
   const genius = isCenturyGenius(target);
@@ -366,7 +385,7 @@ export function recruitWanderer(state, targetCharId, options = {}) {
       ? ` 독자 비급 ${acquiredArtIds.length}종도 함께 문파에 전해졌다.`
       : "";
   const geniusNote =
-    genius && success ? " 천재의 입문 소식에 중원이 들썩이며 문파의 쾌속 도약이 시작되었다." : "";
+    genius && success ? " 천재의 입문 소식에 천하가 들썩이며 문파의 쾌속 도약이 시작되었다." : "";
 
   const log = pushLog(state, {
     type: success ? "recruit_success" : "recruit_fail",
@@ -374,8 +393,8 @@ export function recruitWanderer(state, targetCharId, options = {}) {
     refs: { sectIds: [sect.id], charIds: [target.id], artIds: acquiredArtIds },
     outcome: { success, isGenius: genius, chance: preview.chance, spentSilver, acquiredArtIds },
     narrative: success
-      ? `강호력 ${year}년 ${seasonText}, 재야의 ${genius ? "불세출의 천재 " : ""}${REALM_NAMES[target.realm.rankIndex]} 무인 ${name}이(가) ${sect.name}의 ${target.role}(으)로 합류했다.${artNote}${geniusNote}`
-      : `강호력 ${year}년 ${seasonText}, ${sect.name}이(가) 재야의 ${genius ? "천재 " : ""}무인 ${name}에게 출사를 청했으나 뜻을 이루지 못했다.`
+      ? `${cal} ${year}년 ${seasonText}, 재야의 ${genius ? "불세출의 천재 " : ""}${REALM_NAMES[target.realm.rankIndex]} 무인 ${name}이(가) ${sect.name}의 ${target.role}(으)로 합류했다.${artNote}${geniusNote}`
+      : `${cal} ${year}년 ${seasonText}, ${sect.name}이(가) 재야의 ${genius ? "천재 " : ""}무인 ${name}에게 출사를 청했으나 뜻을 이루지 못했다.`
   });
 
   return { ok: true, success, isGenius: genius, spentSilver, acquiredArtIds, preview, log };
@@ -437,13 +456,14 @@ export function upgradeFacility(state, facilityKey) {
   sect.resources.reputation += 6 * info.nextLevel;
 
   const year = state.meta.worldYear;
+  const cal = getCal(state);
   const seasonText = SEASONS[state.meta.season] || "";
   const log = pushLog(state, {
     type: "facility_upgraded",
     importance: 1,
     refs: { sectIds: [sect.id] },
     outcome: { facilityKey, newLevel: info.nextLevel, silverCost: info.silverCost },
-    narrative: `강호력 ${year}년 ${seasonText}, ${sect.name}이(가) 은자 ${info.silverCost}냥을 들여 ${info.name}을(를) ${info.nextLevel}단계로 증축했다.`
+    narrative: `${cal} ${year}년 ${seasonText}, ${sect.name}이(가) 은자 ${info.silverCost}냥을 들여 ${info.name}을(를) ${info.nextLevel}단계로 증축했다.`
   });
 
   return { ok: true, info, log };
@@ -527,6 +547,7 @@ export function evolveMartialArt(state, parentArtId, creatorId, options = {}) {
   sect.resources.silver -= preview.silverCost;
 
   const year = state.meta.worldYear;
+  const cal = getCal(state);
   const seasonText = SEASONS[state.meta.season] || "";
   const success = Math.random() < preview.chance;
 
@@ -539,7 +560,7 @@ export function evolveMartialArt(state, parentArtId, creatorId, options = {}) {
       importance: 2,
       refs: { sectIds: [sect.id], charIds: [creator.id], artIds: [parentArtId] },
       outcome: { success: false, silverCost: preview.silverCost, chance: preview.chance },
-      narrative: `강호력 ${year}년 ${seasonText}, ${fullName(creator)}이(가) '${parent.name}' 개량에 몰두했으나 새로운 경지에 이르지 못했다.`
+      narrative: `${cal} ${year}년 ${seasonText}, ${fullName(creator)}이(가) '${parent.name}' 개량에 몰두했으나 새로운 경지에 이르지 못했다.`
     });
 
     return { ok: true, success: false, preview, newArt: null, log };
@@ -606,10 +627,252 @@ export function evolveMartialArt(state, parentArtId, creatorId, options = {}) {
       rankIndex: preview.nextRankIndex,
       silverCost: preview.silverCost
     },
-    narrative: `강호력 ${year}년 ${seasonText}, ${fullName(creator)}이(가) '${parent.name}'을(를) 개량해 ${preview.nextRankName}급 절학 '${newArt.name}'을(를) 창안했다.`
+    narrative: `${cal} ${year}년 ${seasonText}, ${fullName(creator)}이(가) '${parent.name}'을(를) 개량해 ${preview.nextRankName}급 절학 '${newArt.name}'을(를) 창안했다.`
   });
 
   return { ok: true, success: true, preview, newArt, log };
+}
+
+// =========================================================
+// 5-B. 백지 신규 무공 창안 (1세대 원전) + 타 문파 연쇄 창안
+// =========================================================
+export function getCreationPreview(state, creatorId, options = {}) {
+  const sect = getPlayerSect(state);
+  const creator = state.characters?.[creatorId];
+
+  if (!sect || !creator) {
+    return { canCreate: false, reason: "창안 주체 제자 또는 문파를 찾을 수 없습니다." };
+  }
+  if (creator.sectId !== sect.id || creator.status !== "active") {
+    return { canCreate: false, reason: "활동 중인 본 문파 소속 인물이 아닙니다." };
+  }
+
+  const libraryLv = Number(sect.facilities?.library) || 0;
+  if (libraryLv < 1) {
+    return { canCreate: false, reason: "신규 무공 창안에는 장경각 1단계 이상이 필요합니다." };
+  }
+
+  const rank = creator.realm?.rankIndex ?? 0;
+  const genius = isCenturyGenius(creator);
+  if (rank < 2 && !genius) {
+    return { canCreate: false, reason: "독자 무공 창안은 최소 '일류' 경지 이상부터 가능합니다." };
+  }
+
+  const silverCost = 220 + rank * 90;
+  if ((sect.resources.silver || 0) < silverCost) {
+    return { canCreate: false, reason: `창안 연구 비용(${silverCost}냥)이 부족합니다.` };
+  }
+
+  const eff = getEffectiveStats(state, creator);
+  const baseChance = 0.44;
+  const insightBonus = (eff.insight - 55) * 0.006;
+  const libraryBonus = libraryLv * 0.05;
+  const rankBonus = Math.max(0, rank - 2) * 0.04;
+  const geniusBonus = genius ? 0.18 : 0;
+
+  const chance = Number(
+    clamp(baseChance + insightBonus + libraryBonus + rankBonus + geniusBonus, 0.18, 0.94).toFixed(3)
+  );
+  const targetRankIndex = clamp(rank, 1, 7);
+  const category = MARTIAL_ART_CATEGORIES.includes(options.category) ? options.category : "검법";
+
+  return {
+    canCreate: true,
+    reason: null,
+    chance,
+    silverCost,
+    category,
+    targetRankIndex,
+    targetRankName: REALM_NAMES[targetRankIndex]
+  };
+}
+
+export function createOriginalMartialArt(state, creatorId, options = {}) {
+  const sect = getPlayerSect(state);
+  const creator = state.characters?.[creatorId];
+  const preview = getCreationPreview(state, creatorId, options);
+
+  if (!preview.canCreate) {
+    return { ok: false, reason: preview.reason, preview };
+  }
+
+  sect.resources.silver -= preview.silverCost;
+
+  const year = state.meta.worldYear;
+  const cal = getCal(state);
+  const seasonText = SEASONS[state.meta.season] || "";
+  const success = Math.random() < preview.chance;
+
+  if (!success) {
+    creator.realm.exp = clamp((creator.realm.exp || 0) + 6, 0, 100);
+    const log = pushLog(state, {
+      type: "art_create_fail",
+      importance: 2,
+      refs: { sectIds: [sect.id], charIds: [creator.id], artIds: [] },
+      outcome: { success: false, silverCost: preview.silverCost, category: preview.category },
+      narrative: `${cal} ${year}년 ${seasonText}, ${fullName(creator)}이(가) 새로운 ${preview.category} 창안에 몰두했으나 초식의 맥이 이어지지 않아 다음을 기약했다.`
+    });
+    return { ok: true, success: false, preview, newArt: null, log, rivalCreations: [] };
+  }
+
+  const genius = isCenturyGenius(creator);
+  const customKeywords = Array.isArray(options.keywords)
+    ? options.keywords.map((k) => String(k).trim()).filter(Boolean).slice(0, 4)
+    : [];
+  const mergedKeywords = Array.from(new Set([...customKeywords, "창안", preview.category])).slice(0, 4);
+  const preset = CATEGORY_MATCHUP_PRESET[preview.category] || { counterTags: [], weakTags: [] };
+
+  const pool = state.world?.namingPool;
+  const pre = pool?.sectPrefixes?.length ? pick(pool.sectPrefixes) : "신";
+  const core = pool?.sectCores?.length ? pick(pool.sectCores) : "류";
+  const fallbackName =
+    customKeywords.length > 0
+      ? `${customKeywords[0]}${preview.category}`
+      : `${pre}${core}독존${preview.category}`;
+
+  const newArtId = nextId(state, "art");
+  const powerCoef = Number(
+    clamp(1.08 + preview.targetRankIndex * 0.15 + (genius ? 0.14 : 0), 1.1, 2.5).toFixed(2)
+  );
+
+  const newArt = {
+    id: newArtId,
+    name: options.customName?.trim() || fallbackName,
+    category: preview.category,
+    rankIndex: preview.targetRankIndex,
+    originSectId: sect.id,
+    creatorId: creator.id,
+    createdYear: year,
+    evolution: {
+      parentArtId: null,
+      generation: 1,
+      keywords: mergedKeywords
+    },
+    combat: {
+      powerCoef,
+      qiCost: 12 + preview.targetRankIndex * 3,
+      counterTags: [...preset.counterTags],
+      weakTags: [...preset.weakTags]
+    },
+    lore: {
+      summary: `${sect.name}의 ${fullName(creator)}이(가) 독자적인 무학관을 정립해 백지에서 창안한 ${preview.targetRankName}급 ${preview.category}.`,
+      moves: [`${customKeywords[0] || pre}기초식`, `${customKeywords[1] || core}연환식`, "독존종식"]
+    }
+  };
+
+  state.martialArts[newArtId] = newArt;
+  sect.ownedArtIds.push(newArtId);
+  creator.learnedArts[newArtId] = { mastery: genius ? 72 : 58, equipped: true };
+  sect.resources.reputation += (genius ? 40 : 22) + preview.targetRankIndex * 10;
+
+  const log = pushLog(state, {
+    type: "art_created",
+    importance: 3,
+    refs: { sectIds: [sect.id], charIds: [creator.id], artIds: [newArtId] },
+    outcome: {
+      success: true,
+      newArtId,
+      category: preview.category,
+      rankIndex: preview.targetRankIndex,
+      silverCost: preview.silverCost
+    },
+    narrative: `${cal} ${year}년 ${seasonText}, ${sect.name}의 ${fullName(creator)}이(가) 천하에 없던 독자 ${preview.targetRankName}급 ${preview.category} '${newArt.name}'을(를) 창안해 장경각에 봉안했다.`
+  });
+
+  // 플레이어 문파의 무공 창안에 자극받은 타 문파 1~2곳도 자파만의 신규 무공을 창안
+  const rivalCreations = triggerRivalArtCreation(state, newArt);
+
+  return { ok: true, success: true, preview, newArt, log, rivalCreations };
+}
+
+function triggerRivalArtCreation(state, playerArt) {
+  const year = state.meta.worldYear;
+  const cal = getCal(state);
+  const seasonText = SEASONS[state.meta.season] || "";
+  const pool = state.world?.namingPool;
+  const prefixes = pool?.sectPrefixes?.length ? pool.sectPrefixes : ["적", "벽", "창", "은", "흑", "낙"];
+  const cores = pool?.sectCores?.length ? pool.sectCores : ["월", "해", "성", "연", "림", "봉"];
+
+  const rivalSects = Object.values(state.sects || {})
+    .filter((s) => s.status === "active" && !s.isPlayer && (s.ownedArtIds?.length || 0) < 8)
+    .sort((a, b) => b.historyScore - a.historyScore);
+
+  if (rivalSects.length === 0) return [];
+
+  // 상위 경쟁 문파 중 1~2곳 선별
+  const targetCount = rivalSects.length >= 3 && Math.random() < 0.55 ? 2 : 1;
+  const candidates = rivalSects.slice(0, Math.min(6, rivalSects.length));
+  const pickedSects = [];
+
+  while (pickedSects.length < targetCount && candidates.length > 0) {
+    const idx = Math.floor(Math.random() * candidates.length);
+    pickedSects.push(candidates.splice(idx, 1)[0]);
+  }
+
+  const results = [];
+  const usedNames = new Set(Object.values(state.martialArts || {}).map((a) => a.name));
+
+  for (const rSect of pickedSects) {
+    const masters = Object.values(state.characters || {})
+      .filter((c) => c.sectId === rSect.id && c.status === "active")
+      .sort((a, b) => b.realm.rankIndex - a.realm.rankIndex || b.stats.insight - a.stats.insight);
+
+    const creator = masters[0];
+    if (!creator || (creator.realm?.rankIndex ?? 0) < 1) continue;
+
+    const category = pick(MARTIAL_ART_CATEGORIES);
+    const preset = CATEGORY_MATCHUP_PRESET[category] || { counterTags: [], weakTags: [] };
+    const rankIndex = clamp(creator.realm.rankIndex, 1, 7);
+
+    let artName = `${pick(prefixes)}${pick(cores)}${category}`;
+    if (usedNames.has(artName)) {
+      artName = `${rSect.name.slice(0, 2)}${pick(cores)}${category}`;
+    }
+    usedNames.add(artName);
+
+    const artId = nextId(state, "art");
+    const newArt = {
+      id: artId,
+      name: artName,
+      category,
+      rankIndex,
+      originSectId: rSect.id,
+      creatorId: creator.id,
+      createdYear: year,
+      evolution: {
+        parentArtId: null,
+        generation: 1,
+        keywords: ["무학경합", category]
+      },
+      combat: {
+        powerCoef: Number(clamp(1.06 + rankIndex * 0.14, 1.08, 2.4).toFixed(2)),
+        qiCost: 12 + rankIndex * 3,
+        counterTags: [...preset.counterTags],
+        weakTags: [...preset.weakTags]
+      },
+      lore: {
+        summary: `${rSect.name}의 ${fullName(creator)}이(가) '${playerArt.name}'의 출현에 자극받아 대항하기 위해 창안한 ${REALM_NAMES[rankIndex]}급 ${category}.`,
+        moves: [`${pick(prefixes)}기초식`, `${pick(cores)}파쇄식`, "응수종식"]
+      }
+    };
+
+    state.martialArts[artId] = newArt;
+    rSect.ownedArtIds.push(artId);
+    creator.learnedArts[artId] = { mastery: 60, equipped: true };
+    rSect.resources.reputation += 15 + rankIndex * 6;
+
+    const rLog = pushLog(state, {
+      type: "rival_art_created",
+      importance: 2,
+      refs: { sectIds: [rSect.id], charIds: [creator.id], artIds: [artId] },
+      outcome: { artId, category, rankIndex, inspiredByArtId: playerArt.id },
+      narrative: `${cal} ${year}년 ${seasonText}, '${playerArt.name}' 창안 소식에 자극받은 ${rSect.name}의 ${fullName(creator)} 역시 자파의 신공 '${artName}'(${REALM_NAMES[rankIndex]}급)을(를) 창안하며 무학 경합이 벌어졌다.`
+    });
+
+    results.push({ sect: rSect, creator, art: newArt, log: rLog });
+  }
+
+  return results;
 }
 
 // =========================================================
@@ -669,7 +932,6 @@ export function processPlayerSectTurn(state, discipleFocusMap = {}) {
   const apothecaryLv = Number(sect.facilities?.apothecary) || 0;
   const escortLv = Number(sect.facilities?.escortAgency) || 0;
 
-  // 1) 시설 수입 및 유지비 정산
   const baseIncome =
     70 + sect.tier * 35 + escortLv * 55 + Math.floor((sect.resources.reputation || 0) * 0.15);
   const upkeep = members.length * 14 + (trainingLv + libraryLv + apothecaryLv + escortLv) * 8;
@@ -684,7 +946,6 @@ export function processPlayerSectTurn(state, discipleFocusMap = {}) {
   }
   sect.resources.elixirs = (sect.resources.elixirs || 0) + elixirsGained;
 
-  // 2) 활동 제자 자율 수련
   const trainingResults = [];
   for (const m of members) {
     if (m.status !== "active") continue;
@@ -693,7 +954,6 @@ export function processPlayerSectTurn(state, discipleFocusMap = {}) {
     if (res.ok) trainingResults.push(res);
   }
 
-  // 3) 부상 회복
   const recoveryResults = processRecovery(state, sect.id);
 
   return {
