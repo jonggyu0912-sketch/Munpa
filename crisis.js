@@ -10,67 +10,66 @@ import { getYearRealmCap } from "./realmRules.js";
 
 const SEASONS = ["", "봄", "여름", "가을", "겨울"];
 
-const CRISIS_TEMPLATES = {
-  demonic_cult_rise: {
-    key: "demonic_cult_rise",
-    title: "마교 대두",
-    stages: [
-      {
-        stage: 1,
-        name: "1단계: 마도의 전조",
-        desc: "변방에서 정체불명의 혈교 무인들이 출몰해 소문파와 상단을 습격하고 있습니다.",
-        durationTurns: 4,
-        threatPerTurn: 8,
-        clearThreatTarget: 0
-      },
-      {
-        stage: 2,
-        name: "2단계: 중원 침공",
-        desc: "마교의 정예 호법과 장로들이 중원 거점을 향해 전면 진격을 개시했습니다.",
-        durationTurns: 5,
-        threatPerTurn: 11,
-        clearThreatTarget: 0
-      },
-      {
-        stage: 3,
-        name: "3단계: 혈전과 교주 결전",
-        desc: "마교 본대가 중원 무림의 심장부를 포위했습니다. 교주와 정예를 꺾어야 위기가 끝납니다.",
-        durationTurns: 5,
-        threatPerTurn: 14,
-        clearThreatTarget: 0
-      }
-    ]
-  },
-  orthodox_unorthodox_war: {
-    key: "orthodox_unorthodox_war",
-    title: "정사대전",
-    stages: [
-      {
-        stage: 1,
-        name: "1단계: 국지 충돌과 연맹 결성",
-        desc: "정파와 사파 간 누적된 원한이 폭발해 각 진영이 연맹을 결성하고 기선 제압에 나섰습니다.",
-        durationTurns: 4,
-        threatPerTurn: 7,
-        clearThreatTarget: 0
-      },
-      {
-        stage: 2,
-        name: "2단계: 전면 세력전",
-        desc: "양대 진영의 주력 고수들이 중원 곳곳에서 격돌하며 사상자가 속출하고 있습니다.",
-        durationTurns: 5,
-        threatPerTurn: 10,
-        clearThreatTarget: 0
-      },
-      {
-        stage: 3,
-        name: "3단계: 천하 패권 결전",
-        desc: "무림의 주도권을 걸고 양 진영의 최정예가 최후의 대전장에 집결했습니다.",
-        durationTurns: 5,
-        threatPerTurn: 13,
-        clearThreatTarget: 0
-      }
-    ]
-  }
+const DEFAULT_CRISIS_NAMES = {
+  demonicRiseTitle: "심연교단 봉기",
+  demonicCultName: "흑월신전",
+  demonicBossFamily: "묵",
+  demonicBossGiven: "천야",
+  demonicBossTitle: "흑월주",
+  demonicArtName: "월식단혼도",
+  allianceName: "중주연합",
+  factionWarTitle: "양극패권전",
+  orthodoxLeagueName: "성도동맹",
+  unorthodoxLeagueName: "격랑패련"
+};
+
+const CRISIS_STAGE_SPECS = {
+  demonic_cult_rise: [
+    {
+      stage: 1,
+      name: "1단계: 이변의 전조",
+      desc: (cn) => `변방에서 '${cn.demonicCultName}' 소속의 정체불명 무인들이 출몰해 소세력과 상단을 습격하고 있습니다.`,
+      durationTurns: 4,
+      threatPerTurn: 8
+    },
+    {
+      stage: 2,
+      name: "2단계: 전면 침공",
+      desc: (cn) => `'${cn.demonicCultName}'의 정예 호법과 장로들이 주요 거점을 향해 전면 진격을 개시했습니다.`,
+      durationTurns: 5,
+      threatPerTurn: 11
+    },
+    {
+      stage: 3,
+      name: "3단계: 혈전과 수장 결전",
+      desc: (cn) => `'${cn.demonicCultName}' 본대가 심장부를 포위했습니다. 적 수장과 정예를 꺾어야 위기가 끝납니다.`,
+      durationTurns: 5,
+      threatPerTurn: 14
+    }
+  ],
+  orthodox_unorthodox_war: [
+    {
+      stage: 1,
+      name: "1단계: 국지 충돌과 연맹 결성",
+      desc: (cn) => `${cn.orthodoxLeagueName}과(와) ${cn.unorthodoxLeagueName} 간 누적된 갈등이 폭발해 각 진영이 기선 제압에 나섰습니다.`,
+      durationTurns: 4,
+      threatPerTurn: 7
+    },
+    {
+      stage: 2,
+      name: "2단계: 전면 세력전",
+      desc: (cn) => `양대 진영(${cn.orthodoxLeagueName} · ${cn.unorthodoxLeagueName})의 주력 고수들이 곳곳에서 격돌하며 사상자가 속출하고 있습니다.`,
+      durationTurns: 5,
+      threatPerTurn: 10
+    },
+    {
+      stage: 3,
+      name: "3단계: 천하 패권 결전",
+      desc: () => "무림의 주도권을 걸고 양 진영의 최정예가 최후의 대전장에 집결했습니다.",
+      durationTurns: 5,
+      threatPerTurn: 13
+    }
+  ]
 };
 
 function clamp(val, min, max) {
@@ -85,6 +84,18 @@ function fullName(char) {
 function nextId(state, prefix) {
   state.meta.seq = (state.meta.seq || 1) + 1;
   return `${prefix}_${String(state.meta.seq).padStart(4, "0")}`;
+}
+
+function getCal(state) {
+  return state.world?.dimension?.calendarName || "신력";
+}
+
+function getDimName(state) {
+  return state.world?.dimension?.name || "천하";
+}
+
+function getCrisisNames(state) {
+  return { ...DEFAULT_CRISIS_NAMES, ...(state.world?.crisisTemplates || {}) };
 }
 
 function pushEvent(state, events, payload) {
@@ -151,14 +162,14 @@ export function processWorldCrisesAndTournaments(state) {
   const year = state.meta.worldYear;
   const season = state.meta.season;
 
-  // 1) 진행 중인 천하비무대회 마감 체크 (여름 공고 -> 겨울 진입 시 미응답이면 NPC만으로 자동 진행)
+  // 1) 진행 중인 비무대회 마감 체크 (여름 공고 -> 겨울 진입 시 미응답이면 NPC만으로 자동 진행)
   const pendingTourney = state.world.tournaments.pending;
   if (pendingTourney && (year > pendingTourney.year || season >= 4)) {
     const autoRes = runTournament(state, { playerCharId: null, silentSkip: true });
     if (autoRes.ok && autoRes.log) events.push(autoRes.log);
   }
 
-  // 2) 주기적 천하비무대회 공고 (강호력 30년 이상, 10년 주기, 위기 미발생 시 여름 공고)
+  // 2) 주기적 천하비무대회 공고 (30년 이상, 10년 주기, 위기 미발생 시 여름 공고)
   const tourneyState = state.world.tournaments;
   const canScheduleTournament =
     year >= 30 &&
@@ -192,6 +203,8 @@ export function processWorldCrisesAndTournaments(state) {
 // =========================================================
 function scheduleTournament(state, events) {
   const year = state.meta.worldYear;
+  const cal = getCal(state);
+  const dimName = getDimName(state);
   const edition = state.world.tournaments.history.length + 1;
   const host = getActiveSects(state).sort((a, b) => b.historyScore - a.historyScore)[0];
 
@@ -199,9 +212,9 @@ function scheduleTournament(state, events) {
     id: nextId(state, "tourney"),
     edition,
     year,
-    title: `제${edition}회 천하비무대회`,
+    title: `제${edition}회 ${dimName} 비무대회`,
     hostSectId: host?.id || null,
-    hostSectName: host?.name || "중원 무림",
+    hostSectName: host?.name || dimName,
     deadlineSeason: 3
   };
 
@@ -210,7 +223,7 @@ function scheduleTournament(state, events) {
     importance: 3,
     refs: { sectIds: host ? [host.id] : [] },
     outcome: { edition, hostSectId: host?.id || null },
-    narrative: `강호력 ${year}년 여름, ${host ? host.name + "의 주도 아래" : "중원 각 문파의 합의로"} '제${edition}회 천하비무대회' 개최가 천하에 공표되었다.`
+    narrative: `${cal} ${year}년 여름, ${host ? host.name + "의 주도 아래" : `${dimName} 각 세력의 합의로`} '제${edition}회 ${dimName} 비무대회' 개최가 천하에 공표되었다.`
   });
 }
 
@@ -218,13 +231,13 @@ export function runTournament(state, options = {}) {
   ensureCrisisState(state);
   const pending = state.world.tournaments.pending;
   if (!pending) {
-    return { ok: false, reason: "현재 개최 예정인 천하비무대회가 없습니다." };
+    return { ok: false, reason: "현재 개최 예정인 비무대회가 없습니다." };
   }
 
   const playerSectId = state.meta.playerSectId;
   const playerChar = options.playerCharId ? state.characters?.[options.playerCharId] : null;
   if (options.playerCharId && (!playerChar || playerChar.sectId !== playerSectId || playerChar.status !== "active")) {
-    return { ok: false, reason: "출전 가능한 본 문파 소속 활동 제자가 아닙니다." };
+    return { ok: false, reason: "출전 가능한 본 세력 소속 활동 제자가 아닙니다." };
   }
 
   const repMap = new Map();
@@ -303,6 +316,7 @@ export function runTournament(state, options = {}) {
   const champSect = champion.sectId ? state.sects?.[champion.sectId] : null;
   const runnerUpSect = runnerUp?.sectId ? state.sects?.[runnerUp.sectId] : null;
   const year = state.meta.worldYear;
+  const cal = getCal(state);
   const seasonText = SEASONS[state.meta.season] || "";
 
   // 우승자·준우승자 보상 및 천하 공적(majorFeats) 적립
@@ -362,14 +376,14 @@ export function runTournament(state, options = {}) {
       runnerUpId: runnerUp?.id || null,
       playerParticipated: Boolean(playerChar)
     },
-    narrative: `강호력 ${year}년 ${seasonText}, ${pending.title} 결승에서 ${champSect ? champSect.name + "의 " : "재야의 "}${fullName(champion)}이(가) ${fullName(runnerUp)}을(를) 꺾고 우승해 '천하제일인'의 칭호를 얻었다.`
+    narrative: `${cal} ${year}년 ${seasonText}, ${pending.title} 결승에서 ${champSect ? champSect.name + "의 " : "재야의 "}${fullName(champion)}이(가) ${fullName(runnerUp)}을(를) 꺾고 우승해 '천하제일인'의 칭호를 얻었다.`
   });
 
   return { ok: true, record, log };
 }
 
 // =========================================================
-// 3. 다단계 강호 위기 발동 · 진행 · 해결
+// 3. 다단계 강호 위기 발동 · 진행 · 해결 (차원별 위기 템플릿 적용)
 // =========================================================
 function tryTriggerNewCrisis(state, events) {
   const year = state.meta.worldYear;
@@ -399,6 +413,8 @@ function tryTriggerNewCrisis(state, events) {
 
 function startDemonicCultCrisis(state, demonicSects, events) {
   const year = state.meta.worldYear;
+  const cal = getCal(state);
+  const cn = getCrisisNames(state);
   let cultSect = demonicSects.sort((a, b) => b.historyScore - a.historyScore)[0];
 
   if (!cultSect) {
@@ -415,20 +431,19 @@ function startDemonicCultCrisis(state, demonicSects, events) {
 
   upsertCoalition(state, {
     key: "murim_alliance",
-    name: "중원무림맹",
+    name: cn.allianceName,
     alignment: "연합",
     leaderSectId: defenders[0] || playerSect?.id || null,
     memberSectIds: defenders,
     formedYear: year
   });
 
-  const template = CRISIS_TEMPLATES.demonic_cult_rise;
-  const stageCfg = template.stages[0];
+  const stageCfg = CRISIS_STAGE_SPECS.demonic_cult_rise[0];
 
   state.world.activeCrisis = {
     id: nextId(state, "crisis"),
-    key: template.key,
-    title: template.title,
+    key: "demonic_cult_rise",
+    title: cn.demonicRiseTitle,
     startedYear: year,
     stage: 1,
     stageTurnsLeft: stageCfg.durationTurns,
@@ -445,13 +460,15 @@ function startDemonicCultCrisis(state, demonicSects, events) {
     type: "crisis_started",
     importance: 3,
     refs: { sectIds: [cultSect.id, ...(playerSect ? [playerSect.id] : [])] },
-    outcome: { crisisKey: template.key, antagonistSectId: cultSect.id, stage: 1 },
-    narrative: `강호력 ${year}년 봄, 변방에서 세를 불린 '${cultSect.name}'이(가) 중원을 겨누며 '마교 대두'의 서막이 올랐다. 중원 각 문파는 중원무림맹을 결성해 대응에 나섰다.`
+    outcome: { crisisKey: "demonic_cult_rise", antagonistSectId: cultSect.id, stage: 1 },
+    narrative: `${cal} ${year}년 봄, 변방에서 세를 불린 '${cultSect.name}'이(가) 천하를 겨누며 '${cn.demonicRiseTitle}'의 서막이 올랐다. 각 세력은 '${cn.allianceName}'을(를) 결성해 대응에 나섰다.`
   });
 }
 
 function startOrthodoxUnorthodoxWar(state, orthodox, unorthodox, events) {
   const year = state.meta.worldYear;
+  const cal = getCal(state);
+  const cn = getCrisisNames(state);
   const playerSect = state.sects[state.meta.playerSectId];
 
   const orthodoxIds = orthodox.sort((a, b) => b.historyScore - a.historyScore).map((s) => s.id);
@@ -459,7 +476,7 @@ function startOrthodoxUnorthodoxWar(state, orthodox, unorthodox, events) {
 
   upsertCoalition(state, {
     key: "orthodox_league",
-    name: "정파무림맹",
+    name: cn.orthodoxLeagueName,
     alignment: "정파",
     leaderSectId: orthodoxIds[0],
     memberSectIds: orthodoxIds,
@@ -467,7 +484,7 @@ function startOrthodoxUnorthodoxWar(state, orthodox, unorthodox, events) {
   });
   upsertCoalition(state, {
     key: "unorthodox_league",
-    name: "사파패도련",
+    name: cn.unorthodoxLeagueName,
     alignment: "사파",
     leaderSectId: unorthodoxIds[0],
     memberSectIds: unorthodoxIds,
@@ -481,19 +498,20 @@ function startOrthodoxUnorthodoxWar(state, orthodox, unorthodox, events) {
 
   ensureCrisisBossRoster(state, antagonist, 3);
 
-  const template = CRISIS_TEMPLATES.orthodox_unorthodox_war;
-  const stageCfg = template.stages[0];
+  const stageCfg = CRISIS_STAGE_SPECS.orthodox_unorthodox_war[0];
 
   state.world.activeCrisis = {
     id: nextId(state, "crisis"),
-    key: template.key,
-    title: template.title,
+    key: "orthodox_unorthodox_war",
+    title: cn.factionWarTitle,
     startedYear: year,
     stage: 1,
     stageTurnsLeft: stageCfg.durationTurns,
     threat: 30,
     antagonistSectId: antagonist.id,
-    antagonistName: playerIsUnorthodox ? `정파무림맹(${antagonist.name})` : `사파패도련(${antagonist.name})`,
+    antagonistName: playerIsUnorthodox
+      ? `${cn.orthodoxLeagueName}(${antagonist.name})`
+      : `${cn.unorthodoxLeagueName}(${antagonist.name})`,
     allySectIds: allyIds,
     enemySectIds: enemyIds,
     playerContribution: 0,
@@ -505,8 +523,8 @@ function startOrthodoxUnorthodoxWar(state, orthodox, unorthodox, events) {
     type: "crisis_started",
     importance: 3,
     refs: { sectIds: [orthodoxIds[0], unorthodoxIds[0]] },
-    outcome: { crisisKey: template.key, antagonistSectId: antagonist.id, stage: 1 },
-    narrative: `강호력 ${year}년 봄, ${state.sects[orthodoxIds[0]].name}을(를) 필두로 한 정파무림맹과 ${state.sects[unorthodoxIds[0]].name}이(가) 이끄는 사파패도련이 정면 충돌하며 '정사대전'이 발발했다.`
+    outcome: { crisisKey: "orthodox_unorthodox_war", antagonistSectId: antagonist.id, stage: 1 },
+    narrative: `${cal} ${year}년 봄, ${state.sects[orthodoxIds[0]].name}을(를) 필두로 한 '${cn.orthodoxLeagueName}'과(와) ${state.sects[unorthodoxIds[0]].name}이(가) 이끄는 '${cn.unorthodoxLeagueName}'이(가) 정면 충돌하며 '${cn.factionWarTitle}'이(가) 발발했다.`
   });
 }
 
@@ -524,8 +542,8 @@ function advanceActiveCrisis(state, events) {
     return;
   }
 
-  const template = CRISIS_TEMPLATES[crisis.key];
-  const stageCfg = template.stages[crisis.stage - 1];
+  const stages = CRISIS_STAGE_SPECS[crisis.key] || CRISIS_STAGE_SPECS.demonic_cult_rise;
+  const stageCfg = stages[crisis.stage - 1] || stages[0];
 
   const allyResistance = Math.min(4, Math.floor((crisis.allySectIds?.length || 1) / 3));
   const netThreatGain = Math.max(3, stageCfg.threatPerTurn - allyResistance);
@@ -540,7 +558,7 @@ function advanceActiveCrisis(state, events) {
   if (crisis.stageTurnsLeft <= 0) {
     if (crisis.stage < 3) {
       crisis.stage += 1;
-      const nextCfg = template.stages[crisis.stage - 1];
+      const nextCfg = stages[crisis.stage - 1];
       crisis.stageTurnsLeft = nextCfg.durationTurns;
 
       ensureCrisisBossRoster(state, antagonist, crisis.stage + 1);
@@ -550,7 +568,7 @@ function advanceActiveCrisis(state, events) {
         importance: 3,
         refs: { sectIds: [antagonist.id] },
         outcome: { crisisKey: crisis.key, stage: crisis.stage, threat: crisis.threat },
-        narrative: `강호력 ${state.meta.worldYear}년 ${SEASONS[state.meta.season]}, '${crisis.title}'이(가) ${nextCfg.name}(으)로 격화되며 강호의 위기감(위협도 ${crisis.threat}%)이 극에 달했다.`
+        narrative: `${getCal(state)} ${state.meta.worldYear}년 ${SEASONS[state.meta.season]}, '${crisis.title}'이(가) ${nextCfg.name}(으)로 격화되며 천하의 위기감(위협도 ${crisis.threat}%)이 극에 달했다.`
       });
     } else {
       const defended = crisis.threat <= 50;
@@ -573,13 +591,14 @@ export function resolveCrisisAction(state, actionType, options = {}) {
   const playerSect = state.sects?.[state.meta.playerSectId];
 
   if (!crisis || !playerSect) {
-    return { ok: false, reason: "현재 진행 중인 강호 위기가 없습니다." };
+    return { ok: false, reason: "현재 진행 중인 천하 위기가 없습니다." };
   }
   if (crisis.actedThisTurn) {
     return { ok: false, reason: "이번 분기에는 이미 위기 대응 행동을 수행했습니다." };
   }
 
   const year = state.meta.worldYear;
+  const cal = getCal(state);
   const seasonText = SEASONS[state.meta.season] || "";
 
   // (A) 군자금·영약 지원
@@ -608,7 +627,7 @@ export function resolveCrisisAction(state, actionType, options = {}) {
       importance: 2,
       refs: { sectIds: [playerSect.id] },
       outcome: { actionType, silverCost, elixirCost, threatDrop, threatNow: crisis.threat },
-      narrative: `강호력 ${year}년 ${seasonText}, ${playerSect.name}이(가) 은자 ${silverCost}냥${elixirCost ? `과 영약 ${elixirCost}개` : ""}를 전선에 지원해 '${crisis.title}'의 기세를 꺾었다.`
+      narrative: `${cal} ${year}년 ${seasonText}, ${playerSect.name}이(가) 은자 ${silverCost}냥${elixirCost ? `과 영약 ${elixirCost}개` : ""}를 전선에 지원해 '${crisis.title}'의 기세를 꺾었다.`
     });
 
     if (crisis.threat <= 0) {
@@ -636,7 +655,7 @@ export function resolveCrisisAction(state, actionType, options = {}) {
       importance: 1,
       refs: { sectIds: [playerSect.id] },
       outcome: { actionType, silverCost },
-      narrative: `강호력 ${year}년 ${seasonText}, ${playerSect.name}은(는) 산문을 굳게 닫고 수성 진형을 정비해 난세에 대비했다.`
+      narrative: `${cal} ${year}년 ${seasonText}, ${playerSect.name}은(는) 산문을 굳게 닫고 수성 진형을 정비해 난세에 대비했다.`
     });
 
     return { ok: true, actionType, concluded: false, log };
@@ -742,8 +761,8 @@ export function resolveCrisisAction(state, actionType, options = {}) {
       refs: { sectIds: [playerSect.id, antagonist.id], charIds: [fighter.id, enemyFighter.id] },
       outcome: { stage: crisis.stage, won, threatDelta, threatNow: crisis.threat },
       narrative: won
-        ? `강호력 ${year}년 ${seasonText}, ${playerSect.name}의 ${fullName(fighter)}이(가) 전선에서 ${antagonist.name}의 ${fullName(enemyFighter)}을(를) 제압하며 위기를 크게 늦췄다.`
-        : `강호력 ${year}년 ${seasonText}, ${playerSect.name}의 ${fullName(fighter)}이(가) ${antagonist.name}의 ${fullName(enemyFighter)}과(와) 격돌했으나 중과부적으로 물러났다.`
+        ? `${cal} ${year}년 ${seasonText}, ${playerSect.name}의 ${fullName(fighter)}이(가) 전선에서 ${antagonist.name}의 ${fullName(enemyFighter)}을(를) 제압하며 위기를 크게 늦췄다.`
+        : `${cal} ${year}년 ${seasonText}, ${playerSect.name}의 ${fullName(fighter)}이(가) ${antagonist.name}의 ${fullName(enemyFighter)}과(와) 격돌했으나 중과부적으로 물러났다.`
     });
 
     if (crisis.threat <= 0) {
@@ -766,6 +785,8 @@ function concludeCrisis(state, victory, reason, events) {
   if (!crisis) return;
 
   const year = state.meta.worldYear;
+  const cal = getCal(state);
+  const dimName = getDimName(state);
   const seasonText = SEASONS[state.meta.season] || "";
   const playerSect = state.sects?.[state.meta.playerSectId];
   const antagonist = state.sects?.[crisis.antagonistSectId];
@@ -787,7 +808,6 @@ function concludeCrisis(state, victory, reason, events) {
       playerSect.resources.elixirs += elixirReward;
       playerSect.historyScore += Math.round(50 * contribScale);
 
-      // 실질 기여도 30 이상일 때만 천하 공적(majorFeats) 인정
       if (crisis.playerContribution >= 30) {
         const ms = ensureSectMilestones(playerSect);
         ms.majorFeats += 1;
@@ -795,7 +815,6 @@ function concludeCrisis(state, victory, reason, events) {
       }
     }
 
-    // NPC 연합 수장 문파도 격퇴 공적 1회 인정
     const leadAllyId = (crisis.allySectIds || []).find((id) => id !== playerSect?.id);
     const leadAlly = leadAllyId ? state.sects?.[leadAllyId] : null;
     if (leadAlly && leadAlly.status === "active") {
@@ -862,24 +881,31 @@ function concludeCrisis(state, victory, reason, events) {
     },
     outcome: summaryRecord,
     narrative: victory
-      ? `강호력 ${year}년 ${seasonText}, '${crisis.title}'이(가) ${reason}(으)로 종식되었다. 중원은 큰 피해를 딛고 새로운 질서를 맞이했다.`
-      : `강호력 ${year}년 ${seasonText}, 중원 무림은 끝내 '${crisis.title}'을(를) 막지 못하고(${reason}) 막대한 상흔을 입었다.`
+      ? `${cal} ${year}년 ${seasonText}, '${crisis.title}'이(가) ${reason}(으)로 종식되었다. ${dimName}은(는) 큰 피해를 딛고 새로운 질서를 맞이했다.`
+      : `${cal} ${year}년 ${seasonText}, ${dimName} 각 세력은 끝내 '${crisis.title}'을(를) 막지 못하고(${reason}) 막대한 상흔을 입었다.`
   });
 }
 
 // =========================================================
-// 6. 내부 헬퍼 (연도 경지 상한 준수 신흥 마교 생성 · 보스 로스터 · 요약)
+// 6. 내부 헬퍼 (차원별 신흥 적대 교단 생성 · 보스 로스터 · 요약)
 // =========================================================
+function pickFrontierRegionId(state) {
+  const entries = Object.entries(state.world.regions || {});
+  if (entries.length === 0) return null;
+
+  // 미점유 변방(wilderness 최고) 우선, 없으면 전체 중 가장 변방
+  const empty = entries.filter(([, reg]) => !reg.controllerSectId);
+  const pool = empty.length > 0 ? empty : entries;
+  pool.sort((a, b) => (b[1].wilderness || 0) - (a[1].wilderness || 0));
+  return pool[0][0];
+}
+
 function spawnAntagonistCult(state) {
   const year = state.meta.worldYear;
   const eraIndex = state.world.era?.index ?? 1;
   const yearCap = getYearRealmCap(year);
-
-  const regionId = state.world.regions?.reg_xiyu
-    ? "reg_xiyu"
-    : state.world.regions?.reg_gansu
-      ? "reg_gansu"
-      : Object.keys(state.world.regions)[0];
+  const cn = getCrisisNames(state);
+  const regionId = pickFrontierRegionId(state);
 
   const sectId = nextId(state, "sect");
   const artId = nextId(state, "art");
@@ -890,13 +916,13 @@ function spawnAntagonistCult(state) {
 
   state.martialArts[artId] = {
     id: artId,
-    name: "천마혈살공",
+    name: cn.demonicArtName,
     category: "도법",
     rankIndex: bossRank,
     originSectId: sectId,
     creatorId: leaderId,
     createdYear: year,
-    evolution: { parentArtId: null, generation: 2, keywords: ["천마", "혈기", "패도"] },
+    evolution: { parentArtId: null, generation: 2, keywords: ["패도", "이단", "극공"] },
     combat: {
       powerCoef: Number((1.15 + bossRank * 0.14).toFixed(2)),
       qiCost: 18,
@@ -904,14 +930,14 @@ function spawnAntagonistCult(state) {
       weakTags: ["심법", "보법"]
     },
     lore: {
-      summary: "변방에서 전해 내려온 극양극패의 마도 절학.",
-      moves: ["혈풍강림", "마기단절", "천마멸살"]
+      summary: `${cn.demonicCultName}이(가) 변방에서 정립한 극패의 비전 절학.`,
+      moves: ["제1식 · 암류", "제2식 · 단절", "제3식 · 파멸"]
     }
   };
 
   state.sects[sectId] = {
     id: sectId,
-    name: "혈마신교",
+    name: cn.demonicCultName,
     orgType: "교단",
     alignment: "마교",
     tier: clamp(1 + Math.floor(eraIndex / 2), 1, 3),
@@ -940,9 +966,9 @@ function spawnAntagonistCult(state) {
   const leaderHp = 115 + bossRank * 14;
   state.characters[leaderId] = {
     id: leaderId,
-    familyName: "천",
-    givenName: "혈마",
-    title: "혈마교주",
+    familyName: cn.demonicBossFamily,
+    givenName: cn.demonicBossGiven,
+    title: cn.demonicBossTitle,
     sectId,
     origin: "이단구도",
     role: "교주",
@@ -970,7 +996,10 @@ function ensureCrisisBossRoster(state, sect, minCount) {
   const eraIndex = state.world.era?.index ?? 1;
   const yearCap = getYearRealmCap(year);
   const artId = sect.ownedArtIds[0] || null;
-  const titles = ["좌호법", "우호법", "혈랑장로", "흑풍선봉"];
+  const pool = state.world?.namingPool;
+  const surnames = pool?.commonSurnames?.length ? pool.commonSurnames : ["묵", "설", "단", "연"];
+  const syllables = pool?.givenSyllables?.length ? pool.givenSyllables : ["랑", "현", "영", "결"];
+  const titles = ["좌호법", "우호법", "선봉장로", "집법사"];
 
   for (let i = current.length; i < minCount; i++) {
     const id = nextId(state, "char");
@@ -979,8 +1008,8 @@ function ensureCrisisBossRoster(state, sect, minCount) {
 
     state.characters[id] = {
       id,
-      familyName: ["혈", "흑", "백", "독"][i % 4],
-      givenName: ["풍", "랑", "살", "영"][i % 4] + "객",
+      familyName: surnames[i % surnames.length],
+      givenName: syllables[i % syllables.length] + syllables[(i + 3) % syllables.length],
       title: titles[i % titles.length],
       sectId: sect.id,
       origin: "위기정예",
@@ -1010,7 +1039,9 @@ export function getCrisisSummary(state) {
   const c = state.world.activeCrisis;
   if (!c) return null;
 
-  const stageCfg = CRISIS_TEMPLATES[c.key]?.stages[c.stage - 1];
+  const cn = getCrisisNames(state);
+  const stages = CRISIS_STAGE_SPECS[c.key] || CRISIS_STAGE_SPECS.demonic_cult_rise;
+  const stageCfg = stages[c.stage - 1] || stages[0];
   const antagonist = state.sects?.[c.antagonistSectId];
   const topEnemies = antagonist
     ? getActiveMembers(state, antagonist.id)
@@ -1027,7 +1058,7 @@ export function getCrisisSummary(state) {
   return {
     ...c,
     stageName: stageCfg?.name || `${c.stage}단계`,
-    stageDesc: stageCfg?.desc || "",
+    stageDesc: typeof stageCfg?.desc === "function" ? stageCfg.desc(cn) : "",
     supportSilverCost: 150 + c.stage * 80,
     supportElixirCost: c.stage >= 2 ? 1 : 0,
     fortifySilverCost: 80,
