@@ -359,10 +359,7 @@
       background: linear-gradient(135deg, rgba(197, 159, 89, 0.2) 0%, rgba(24, 28, 32, 0.96) 72%);
     }
 
-    .tier-panel {
-      border-color: #3a4450;
-    }
-
+    .tier-panel { border-color: #3a4450; }
     .tier-panel.fast-track {
       border-color: var(--accent);
       background: linear-gradient(180deg, rgba(197, 159, 89, 0.09) 0%, var(--surface) 100%);
@@ -430,36 +427,101 @@
       background: var(--danger);
     }
 
-    /* 강호여지도 */
+    /* SVG 고지도형 강호여지도 */
     .map-canvas {
       position: relative;
       width: 100%;
-      height: 310px;
-      background: radial-gradient(circle at 55% 48%, #20272e 0%, #12161a 78%);
-      border: 1px solid var(--border);
+      height: 360px;
+      background: radial-gradient(circle at 52% 48%, #22231e 0%, #14171a 78%);
+      border: 1px solid #3c3a32;
       border-radius: 6px;
       overflow: hidden;
     }
 
-    .map-node {
+    .map-svg {
       position: absolute;
-      transform: translate(-50%, -50%);
-      padding: 3px 6px;
-      border-radius: 4px;
-      background: rgba(20, 24, 29, 0.9);
-      border: 1px solid var(--border);
-      font-size: 11px;
-      text-align: center;
-      max-width: 120px;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
     }
 
-    .map-node.occupied { border-color: var(--info); cursor: pointer; }
-    .map-node.occupied:hover { border-color: var(--accent); color: var(--accent); z-index: 3; }
-    .map-node.player { border-color: var(--accent); color: var(--accent); font-weight: 700; cursor: pointer; z-index: 2; }
-    .map-node.player:hover { background: rgba(197, 159, 89, 0.2); z-index: 3; }
+    .map-region-label {
+      position: absolute;
+      transform: translate(-50%, -50%);
+      font-size: 11px;
+      font-weight: 600;
+      color: rgba(214, 206, 188, 0.72);
+      letter-spacing: 0.04em;
+      pointer-events: none;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+      white-space: nowrap;
+    }
+
+    .map-sect-marker {
+      position: absolute;
+      transform: translate(-50%, -50%);
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1.3;
+      background: rgba(20, 24, 29, 0.92);
+      border: 1px solid var(--info);
+      color: #dbe8f5;
+      cursor: pointer;
+      white-space: nowrap;
+      max-width: 112px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      z-index: 2;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55);
+    }
+
+    .map-sect-marker:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+      z-index: 5;
+      transform: translate(-50%, -50%) scale(1.06);
+    }
+
+    .map-sect-marker.player {
+      border-color: var(--accent);
+      background: rgba(45, 36, 18, 0.95);
+      color: #f4d898;
+      z-index: 3;
+    }
+
+    .map-sect-marker.supreme {
+      border-color: #f0d79a;
+      background: #c59f59;
+      color: #14120e;
+      font-weight: 700;
+      z-index: 4;
+    }
+
+    .map-sect-marker.demonic {
+      border-color: var(--danger);
+      color: #f5b8b8;
+    }
+
+    .map-legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 8px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .legend-dot {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 2px;
+      margin-right: 4px;
+      vertical-align: middle;
+    }
 
     /* 표 (iOS Safari 셀 겹침 및 줄바꿈 잘림 완전 방지) */
     .table-wrap {
@@ -512,7 +574,7 @@
     .log-entry.imp-3 { border-left-color: var(--accent); }
     .log-entry.imp-2 { border-left-color: var(--jade); }
 
-    /* 상세 모달 내부 구성 */
+    /* 상세 모달 · AI 상세 편찬 블록 */
     .kv-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(115px, 1fr));
@@ -526,6 +588,41 @@
       border-radius: 6px;
       padding: 7px 9px;
       min-width: 0;
+    }
+
+    .lore-box {
+      background: linear-gradient(180deg, rgba(197, 159, 89, 0.09) 0%, rgba(24, 28, 32, 0.96) 100%);
+      border: 1px solid rgba(197, 159, 89, 0.45);
+      border-radius: 6px;
+      padding: 12px;
+      margin: 10px 0 12px;
+    }
+
+    .lore-field {
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px dashed rgba(197, 159, 89, 0.24);
+    }
+
+    .lore-field:first-child {
+      margin-top: 0;
+      padding-top: 0;
+      border-top: none;
+    }
+
+    .lore-label {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--accent);
+      margin-bottom: 2px;
+    }
+
+    .move-detail-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 7px 9px;
+      margin-top: 6px;
     }
 
     .round-list {
@@ -578,15 +675,87 @@
       max-width: 680px;
     }
 
+    /* 전역 API 로딩 오버레이 + 게임 팁 */
+    .loading-overlay {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(10, 12, 14, 0.84);
+      backdrop-filter: blur(3px);
+      z-index: 90;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+    }
+
+    .loading-overlay.open { display: flex; }
+
+    .loading-card {
+      width: 100%;
+      max-width: 420px;
+      background: var(--surface);
+      border: 1px solid var(--accent);
+      border-radius: 10px;
+      padding: 20px 18px;
+      text-align: center;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
+    }
+
+    .loading-spinner {
+      width: 34px;
+      height: 34px;
+      margin: 0 auto 12px;
+      border: 3px solid var(--border);
+      border-top-color: var(--accent);
+      border-radius: 50%;
+      animation: spin 0.85s linear infinite;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    .loading-title {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--accent);
+      margin-bottom: 4px;
+    }
+
+    .loading-sub {
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 14px;
+    }
+
+    .loading-tip-box {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px 12px;
+      text-align: left;
+    }
+
+    .loading-tip-label {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--jade);
+      margin-bottom: 3px;
+    }
+
+    .loading-tip-text {
+      font-size: 12px;
+      color: var(--text);
+      line-height: 1.5;
+    }
+
     .form-grid {
       display: grid;
       gap: 10px;
       margin-top: 8px;
     }
 
-    .field {
-      min-width: 0;
-    }
+    .field { min-width: 0; }
 
     .field label {
       display: block;
@@ -650,7 +819,7 @@
         <div class="field">
           <label for="select-model-mode">모델 배정 방식</label>
           <select id="select-model-mode">
-            <option value="auto">자동 분기 (일상 Flash / 대사건·차원 창조·비급 진화 Pro)</option>
+            <option value="auto">자동 분기 (일상 Flash / 대사건·차원 창조·상세 편찬 Pro)</option>
             <option value="flash">항상 Flash (빠른 응답 · 저비용)</option>
             <option value="pro">항상 Pro (최고 문체 품질)</option>
           </select>
@@ -715,6 +884,19 @@
         </div>
       </div>
       <div id="detail-modal-body"></div>
+    </div>
+  </div>
+
+  <!-- 전역 API 로딩 오버레이 + 게임 팁 -->
+  <div class="loading-overlay" id="loading-overlay" role="status" aria-live="polite">
+    <div class="loading-card">
+      <div class="loading-spinner"></div>
+      <div class="loading-title" id="loading-title">사관이 기록을 편찬하고 있습니다</div>
+      <div class="loading-sub" id="loading-sub">Gemini API 응답 대기 중...</div>
+      <div class="loading-tip-box">
+        <div class="loading-tip-label">강호 지침</div>
+        <div class="loading-tip-text" id="loading-tip-text"></div>
+      </div>
     </div>
   </div>
 
