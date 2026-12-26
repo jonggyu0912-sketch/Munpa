@@ -1,9 +1,20 @@
 // worldSim.js
 import {
   REALM_NAMES,
+  MARTIAL_ART_CATEGORIES,
+  STYLE_TAGS,
+  STYLE_LABELS,
+  ELEMENT_TAGS,
+  getCategoryPreset,
   isCenturyGeniusChar,
+  getTalentInfo,
+  getConstitutionInfo,
+  rollTalentGrade,
+  rollConstitution,
   getYearRealmCap,
   evaluateRealmBreakthroughRules,
+  getArtCreationTargetRank,
+  evaluateArtEvolutionUpgrade,
   acclaimSupremeSectOnNaturalRealm,
   refreshSupremeSectStatus
 } from "./realmRules.js";
@@ -22,6 +33,7 @@ export const BALANCE_CONFIG = {
 };
 
 const PASSIVE_REP_CAP_BY_TIER = [65, 170, 390, 760, 1250];
+const ART_CAPACITY_BY_TIER = [2, 3, 5, 7, 9];
 
 const TIER_REQUIREMENTS = {
   1: { score: 90,  rep: 45,  members: 4, longevity: 0,  fastLongevity: 0,  reqRank: 2 },
@@ -48,7 +60,9 @@ const ROLE_BY_ORG = {
 
 const MAX_LIFESPAN = [64, 70, 78, 92, 108, 128, 155, 190];
 const BREAKTHROUGH_REP_REWARD = [0, 8, 18, 55, 115, 200, 310, 480];
-const REALM_EXP_RATE_BY_RANK = [0.68, 0.42, 0.25, 0.16, 0.10, 0.065, 0.04, 0.02];
+
+// 극한 감속된 현실적 수련 속도 (플레이어와 동일 기준)
+const REALM_EXP_RATE_BY_RANK = [0.29, 0.17, 0.10, 0.06, 0.036, 0.022, 0.014, 0.008];
 const SEASONS = ["", "봄", "여름", "가을", "겨울"];
 
 const DEFAULT_POOL = {
@@ -65,15 +79,6 @@ const DEFAULT_ORDERS = {
   clanElevationSuffix: "벌족",
   sectTier1: "오대종문",
   sectTier2: "팔황일각"
-};
-
-const CATEGORY_MATCHUP_PRESET = {
-  검법: { counterTags: ["중병기", "장법"], weakTags: ["호신강기", "암기"] },
-  도법: { counterTags: ["호신강기", "검법"], weakTags: ["보법", "쾌검"] },
-  창법: { counterTags: ["보법", "도법"], weakTags: ["암기", "장법"] },
-  장법: { counterTags: ["암기", "창법"], weakTags: ["검법", "호신강기"] },
-  암기: { counterTags: ["검법", "창법"], weakTags: ["보법", "호신강기"] },
-  심법: { counterTags: ["음공", "암기"], weakTags: ["중병기", "도법"] }
 };
 
 function clamp(val, min, max) {
@@ -180,6 +185,12 @@ function pushEvent(state, events, payload) {
   return log;
 }
 
+function pickElementForCategory(category) {
+  if (category === "독공") return "독";
+  if (category === "속성기공") return pick(["음", "양", "뢰"]);
+  return Math.random() < 0.72 ? "무" : pick(["음", "양", "뢰"]);
+}
+
 // =========================================================
 // 메인 진입점: 매 턴(계절) 실행
 // =========================================================
@@ -198,6 +209,11 @@ export function runWorldTurn(state) {
 
   processFoundings(state, events);
   processSectLifecycle(state, events);
+
+  // 매년 여름·겨울: 분파 독자 무공 분화 & 전 NPC 문파 상시 자율 무공 창안/개량
+  if (state.meta.season === 2 || state.meta.season === 4) {
+    processAutonomousNpcArts(state, events);
+  }
 
   if (state.meta.season === 3) {
     processNpcDiplomacyAndWars(state, events);
@@ -230,7 +246,7 @@ function advanceTime(state) {
 }
 
 // ---------------------------------------------------------
-// 2. 인물 노화 · 노쇠 · 은거 · 자연사 · 유산/유적 · NPC 현실적 성장
+// 2. 인물 노화 · 노쇠 · 절맥 요절/타통 · 은거 · 자연사 · NPC 현실적 성장
 // ---------------------------------------------------------
 function processActorsAndAging(state, events) {
   const year = state.meta.worldYear;
@@ -251,10 +267,12 @@ function processActorsAndAging(state, events) {
 
     const age = getAge(state, char);
     const rank = char.realm?.rankIndex ?? 0;
-    const maxLife = MAX_LIFESPAN[rank] ?? 66;
+    const con = getConstitutionInfo(char);
+    const baseLife = MAX_LIFESPAN[rank] ?? 66;
+    const maxLife = con?.id === "poison_body" && !con.awakened ? Math.round(baseLife * 0.78) : baseLife;
 
-    // 노쇠 판정 (매년 봄, 기대 수명의 75% 초과 시 점진적 근골 감쇠 · 화경+는 83%부터)
-    const decayThreshold = rank >= 5 ? maxLife * 0.83 : maxLife * 0.75;
+    // 노쇠 판정 (매년 봄 · 천근지골은 지연)
+    const decayThreshold = con?.id === "iron_bones" ? maxLife * 0.85 : rank >= 5 ? maxLife * 0.83 : maxLife * 0.75;
     if (state.meta.season === 1 && age > decayThreshold) {
       char.agingDecay = Math.min(35, (char.agingDecay || 0) + (rank >= 5 ? 1 : 2));
     }
@@ -271,6 +289,29 @@ function processActorsAndAging(state, events) {
     const sect = char.sectId ? state.sects?.[char.sectId] : null;
     if (sect && sect.isPlayer) continue;
 
+    // NPC 미각성 절맥 처리 (요절 또는 대문파 고수의 타통 각성)
+    if (con && con.needsAwakening && !con.awakened) {
+      if (con.id === "yin_block" && age >= 25 && Math.random() < 0.08) {
+        handleCharacterDeath(state, char, events);
+        continue;
+      }
+      if (con.id === "yang_block") {
+        char.stats.hp = Math.max(15, char.stats.hp - 6);
+      }
+      if (sect && sect.tier >= 2 && Math.random() < 0.04) {
+        char.constitution.awakened = true;
+        char.stats.maxHp += 20;
+        char.stats.hp = char.stats.maxHp;
+        pushEvent(state, events, {
+          type: "constitution_awakened",
+          importance: 3,
+          refs: { sectIds: [sect.id], charIds: [char.id] },
+          outcome: { conId: con.id, awakenedName: con.awakenedName },
+          narrative: `${cal} ${year}년 ${SEASONS[state.meta.season]}, ${sect.name}의 ${fullName(char)}이(가) 막혀 있던 ${con.name}을(를) 타통해 '${con.awakenedName}'(으)로 각성했다.`
+        });
+      }
+    }
+
     // NPC 고령 은거 (태상장로 전환)
     if (
       state.meta.season === 1 &&
@@ -285,7 +326,9 @@ function processActorsAndAging(state, events) {
         char.status = "retired";
         char.role = "태상장로";
         if (sect.leaderId === char.id) {
-          const heir = others.sort((a, b) => b.realm.rankIndex - a.realm.rankIndex || b.stats.insight - a.stats.insight)[0];
+          const heir = others.sort(
+            (a, b) => (a.absGen ?? 99) - (b.absGen ?? 99) || b.realm.rankIndex - a.realm.rankIndex || b.stats.insight - a.stats.insight
+          )[0];
           sect.leaderId = heir.id;
           heir.role = ROLE_BY_ORG[sect.orgType] || "장문인";
           sect.lineage.generationCount += 1;
@@ -296,7 +339,6 @@ function processActorsAndAging(state, events) {
 
     if (char.status === "retired") continue;
 
-    // NPC 병목 쿨타임 감소
     if ((char.realm?.bottleneckTurns || 0) > 0) {
       char.realm.bottleneckTurns = Math.max(0, char.realm.bottleneckTurns - 1);
       if (char.realm.bottleneckTurns === 0) char.realm.bottleneck = false;
@@ -312,31 +354,42 @@ function processActorsAndAging(state, events) {
 
     if (char.status !== "active") continue;
 
-    // NPC 현실적 수련 속도 (플레이어와 동일한 느린 성장 곡선)
+    // NPC 현실적 수련 속도 (플레이어와 동일한 극한 감속 + 재능/체질/자질 벽)
+    const talent = getTalentInfo(char);
     const genius = isCenturyGenius(char);
     const legInfo = sect ? sectLegacyCache.get(sect.id) : null;
     const effInsight = (char.stats.insight || 50) + (legInfo?.maxInsightAdd || 0);
     const sectBoost = sect ? 1 + (sect.tier || 0) * 0.06 + Math.min(0.18, (legInfo?.count || 0) * 0.04) : 0.88;
     const rankRate = REALM_EXP_RATE_BY_RANK[clamp(rank, 0, REALM_EXP_RATE_BY_RANK.length - 1)];
-    const geniusMult = genius ? 2.4 : 1.0;
+    const wallMult = effInsight < 60 && rank >= 1 && (talent.id === "ordinary" || talent.id === "average") ? 0.35 : 1.0;
+    const conSpeed = con ? con.speedMult : 1.0;
 
     const gain = Number(
-      Math.max(0.4, (effInsight * 0.075) * sectBoost * rankRate * geniusMult * (0.85 + Math.random() * 0.30)).toFixed(2)
+      Math.max(
+        0.15,
+        effInsight * 0.072 * sectBoost * rankRate * talent.speedMult * conSpeed * wallMult * (0.85 + Math.random() * 0.30)
+      ).toFixed(2)
     );
     char.realm.exp = Number(Math.min(100, (char.realm.exp || 0) + gain).toFixed(2));
 
     for (const [artId, info] of Object.entries(char.learnedArts || {})) {
+      if (!info.equipped) continue;
       const art = state.martialArts?.[artId];
-      const cap = art?.integrity === "fragmented" ? 75 : 100;
+      const cap = art?.integrity === "fragmented" ? 75 : art?.integrity === "draft" ? 60 : 100;
       if (info.mastery < cap) {
-        info.mastery = Math.min(cap, info.mastery + Math.max(1, Math.round((effInsight / 42) * (genius ? 1.9 : 1))));
+        const gainArt = Math.max(1, Math.round((effInsight / 52) * Math.min(2.0, talent.speedMult)));
+        info.mastery = Math.min(cap, info.mastery + gainArt);
+        if (art?.integrity === "intact" && info.mastery >= 100 && !info.awakened) {
+          info.awakened = true;
+        }
       }
     }
 
     const targetRank = rank + 1;
     if (char.realm.exp < 100 || rank >= 7 || (char.realm.bottleneckTurns || 0) > 0) continue;
 
-    const rule = evaluateRealmBreakthroughRules(state, char, targetRank);
+    const npcHasElixir = Boolean(sect && (sect.resources?.elixirs || 0) > 0);
+    const rule = evaluateRealmBreakthroughRules(state, char, targetRank, { useElixir: npcHasElixir });
     if (!rule.allowed) {
       char.realm.exp = 100;
       continue;
@@ -350,15 +403,19 @@ function processActorsAndAging(state, events) {
       if (targetRank === 7 && (effInsight < 88 || (legInfo?.count || 0) < 2)) { char.realm.exp = 70; char.realm.bottleneckTurns = 8; continue; }
     }
 
+    if (npcHasElixir && (rule.personalLimitBreak || rule.eraBreakthrough || targetRank >= 4)) {
+      sect.resources.elixirs -= 1;
+    }
+
     const insightBonus = (effInsight - 55) * 0.0018;
     const legacyBonus = Math.min(0.08, (legInfo?.maxBreakAdd || 0) + (legInfo?.count || 0) * 0.008);
-    const geniusBonus = genius ? (targetRank >= 6 ? 0.06 : 0.16) : 0;
+    const geniusBonus = genius ? (targetRank >= 6 ? 0.06 : 0.14) : talent.id === "genius" ? 0.06 : 0;
 
-    const rawRate = clamp(rule.baseRate * 0.78 + insightBonus + legacyBonus + geniusBonus, 0.002, 0.80);
+    const rawRate = clamp(rule.baseRate * 0.76 + insightBonus + legacyBonus + geniusBonus, 0.002, 0.78);
     const breakChance = clamp(
       rawRate * rule.tierMultiplier * rule.scarcityMultiplier * rule.naturalCycleMult,
       0.0005,
-      genius ? 0.86 : 0.68
+      genius ? 0.84 : 0.65
     );
 
     if (Math.random() < breakChance) {
@@ -366,6 +423,9 @@ function processActorsAndAging(state, events) {
       char.realm.exp = 0;
       char.realm.bottleneck = false;
       char.realm.bottleneckTurns = 0;
+      if (rule.personalLimitBreak && (char.realm.limitBreakCount || 0) < 3) {
+        char.realm.limitBreakCount = (char.realm.limitBreakCount || 0) + 1;
+      }
       char.stats.maxHp += 15 + targetRank * 6;
       char.stats.hp = char.stats.maxHp;
 
@@ -374,56 +434,39 @@ function processActorsAndAging(state, events) {
         continue;
       }
 
-      let createdArtId = null;
       if (sect) {
         const ms = ensureSectMilestones(sect);
         if (targetRank >= ms.peakRankAchieved || year - ms.peakAchievedYear > 15) {
           ms.peakRankAchieved = Math.max(ms.peakRankAchieved, targetRank);
           ms.peakAchievedYear = year;
         }
-
         const repBase = BREAKTHROUGH_REP_REWARD[targetRank] || 0;
         sect.resources.reputation += Math.round(repBase * (genius ? 1.65 : 1.0));
-
         if (genius && targetRank >= 3) {
           ms.geniusFastTrackUntil = Math.max(ms.geniusFastTrackUntil, year + 35);
           if (targetRank >= 5) ms.majorFeats += 1;
         }
-
-        const artChance = genius ? 0.72 : 0.24;
-        if (targetRank >= 4 && sect.ownedArtIds.length < 6 && Math.random() < artChance) {
-          createdArtId = createEvolvedNpcArt(state, char, sect, genius);
-          sect.resources.reputation += genius ? 65 : 30;
-        }
       }
 
-      if (targetRank >= 3) {
+      if (targetRank >= 3 || rule.eraBreakthrough) {
         const rankName = REALM_NAMES[targetRank] || `${targetRank}경`;
         const tagText = genius ? "불세출의 천재 " : "";
-        const upsetNote = rule.overSteps > 0 ? " 문파 위상의 한계를 뛰어넘은 기적적인 돌파였다." : "";
-        const artNote = createdArtId
-          ? ` 이 깨달음으로 절학 '${state.martialArts[createdArtId].name}'을(를) 창안했다.`
-          : "";
+        const specialNote = rule.eraBreakthrough
+          ? " 시대의 벽을 깬 역천의 돌파였다."
+          : rule.personalLimitBreak
+            ? " 타고난 자질의 한계를 뚫은 파경이었다."
+            : rule.overSteps > 0
+              ? " 문파 위상의 한계를 뛰어넘은 돌파였다."
+              : "";
         pushEvent(state, events, {
           type: "npc_breakthrough",
-          importance: targetRank >= 5 || genius ? 3 : 2,
-          refs: {
-            charIds: [char.id],
-            sectIds: sect ? [sect.id] : [],
-            artIds: createdArtId ? [createdArtId] : []
-          },
-          outcome: {
-            rankIndex: targetRank,
-            rankName,
-            isGenius: genius,
-            upsetBreakthrough: rule.overSteps > 0,
-            createdArtId
-          },
-          narrative: `${cal} ${year}년 ${SEASONS[state.meta.season]}, ${sect ? sect.name + "의 " : "재야의 "}${tagText}${fullName(char)}이(가) 경지의 벽을 넘어 '${rankName}'에 도달했다.${upsetNote}${artNote}`
+          importance: targetRank >= 5 || genius || rule.eraBreakthrough ? 3 : 2,
+          refs: { charIds: [char.id], sectIds: sect ? [sect.id] : [] },
+          outcome: { rankIndex: targetRank, rankName, isGenius: genius, eraBreakthrough: rule.eraBreakthrough },
+          narrative: `${cal} ${year}년 ${SEASONS[state.meta.season]}, ${sect ? sect.name + "의 " : "재야의 "}${tagText}${fullName(char)}이(가) '${rankName}'의 경지에 도달했다.${specialNote}`
         });
       }
     } else {
-      // NPC도 돌파 실패 시 경험치 후퇴 + 병목 정체
       char.realm.exp = 45;
       char.realm.bottleneck = true;
       char.realm.bottleneckTurns = 4 + Math.floor(targetRank / 2);
@@ -442,7 +485,6 @@ function handleCharacterDeath(state, char, events) {
   const sect = char.sectId ? state.sects?.[char.sectId] : null;
   const genius = isCenturyGenius(char);
 
-  // 일류 이상 고수 타계 시 선대 유산 생성
   if (char.realm.rankIndex >= 2 && sect) {
     const existing = getSectLegacies(state, sect.id);
     const legId = nextId(state, "leg");
@@ -471,7 +513,6 @@ function handleCharacterDeath(state, char, events) {
     }
   }
 
-  // 자연경 대종사 좌화 시 전설의 '종사의 터' 유적 생성
   if (char.realm.rankIndex === 7) {
     if (!state.world.ruins) state.world.ruins = {};
     const ruinId = nextId(state, "ruin");
@@ -487,11 +528,15 @@ function handleCharacterDeath(state, char, events) {
     };
   }
 
-  // 수장 타계 시 후계 처리 (플레이어는 직접 후계 지명 모달/배너 띄움)
   if (sect && sect.leaderId === char.id) {
     const candidates = getLivingMembers(state, sect.id)
       .filter((c) => c.status !== "retired")
-      .sort((a, b) => b.realm.rankIndex - a.realm.rankIndex || b.stats.insight - a.stats.insight);
+      .sort(
+        (a, b) =>
+          (a.absGen ?? 99) - (b.absGen ?? 99) ||
+          b.realm.rankIndex - a.realm.rankIndex ||
+          (a.joinOrder ?? 9999) - (b.joinOrder ?? 9999)
+      );
 
     if (sect.isPlayer) {
       sect.leaderId = null;
@@ -529,17 +574,14 @@ function handleCharacterDeath(state, char, events) {
 }
 
 // ---------------------------------------------------------
-// 2-B. 불세출의 천재 출현
+// 2-B. 불세출의 천재 출현 & 일반 재야 신진 무인 유입
 // ---------------------------------------------------------
 function trySpawnCenturyGenius(state, events) {
   const year = state.meta.worldYear;
   const cal = getCal(state);
   if (year < BALANCE_CONFIG.geniusMinYear) return;
 
-  if (typeof state.world.lastGeniusYear !== "number") {
-    state.world.lastGeniusYear = -30;
-  }
-
+  if (typeof state.world.lastGeniusYear !== "number") state.world.lastGeniusYear = -30;
   const yearsSince = year - state.world.lastGeniusYear;
   if (yearsSince < BALANCE_CONFIG.geniusCooldownYears) return;
 
@@ -555,17 +597,12 @@ function trySpawnCenturyGenius(state, events) {
 
   const roll = Math.random();
   let targetSect = null;
-  if (roll >= 0.55 && roll < 0.90 && weakSects.length > 0) {
-    targetSect = pick(weakSects);
-  } else if (roll >= 0.90 && midSects.length > 0) {
-    targetSect = pick(midSects);
-  }
+  if (roll >= 0.55 && roll < 0.90 && weakSects.length > 0) targetSect = pick(weakSects);
+  else if (roll >= 0.90 && midSects.length > 0) targetSect = pick(midSects);
 
   const id = nextId(state, "char");
   const origin = targetSect
-    ? targetSect.orgType === "세가"
-      ? "가문혈통"
-      : "문파입문"
+    ? targetSect.orgType === "세가" ? "가문혈통" : "문파입문"
     : pick(["산중은사", "지방호족", "상단녹림", "이단구도"]);
 
   const familyName =
@@ -576,6 +613,16 @@ function trySpawnCenturyGenius(state, events) {
         : pick(pool.commonSurnames);
   const givenName = pick(pool.givenSyllables) + pick(pool.givenSyllables);
   const age = 17 + Math.floor(Math.random() * 4);
+  const con = rollConstitution({ chance: 0.25 });
+
+  let absGen = null;
+  let joinOrder = null;
+  if (targetSect) {
+    const leader = targetSect.leaderId ? state.characters?.[targetSect.leaderId] : null;
+    absGen = leader && typeof leader.absGen === "number" ? leader.absGen + 1 : 1;
+    joinOrder = targetSect.nextJoinOrder || 1;
+    targetSect.nextJoinOrder = joinOrder + 1;
+  }
 
   const char = {
     id,
@@ -587,17 +634,22 @@ function trySpawnCenturyGenius(state, events) {
     role: targetSect ? "진전제자" : "무소속",
     status: "active",
     recruitType: targetSect ? "disciple" : "guest",
+    absGen,
+    joinOrder,
     loyalty: targetSect ? 88 : 55,
     masterId: targetSect?.leaderId || null,
     activity: null,
+    talentGrade: "century_genius",
     talentTier: "century_genius",
+    constitution: con,
+    fortune: 65 + Math.floor(Math.random() * 35),
     ambition: 74 + Math.floor(Math.random() * 24),
     timeline: { birthYear: year - age, joinYear: targetSect ? year : null, deathYear: null },
     family: { parentIds: [], childrenIds: [] },
-    realm: { rankIndex: 2, exp: 20, bottleneck: false, bottleneckTurns: 0, seclusionBonus: 0 },
+    realm: { rankIndex: 2, exp: 15, bottleneck: false, bottleneckTurns: 0, seclusionBonus: 0, limitBreakCount: 0 },
     stats: {
-      physique: 85 + Math.floor(Math.random() * 12),
-      insight: 93 + Math.floor(Math.random() * 8),
+      physique: 84 + Math.floor(Math.random() * 12),
+      insight: 92 + Math.floor(Math.random() * 9),
       mind: 84 + Math.floor(Math.random() * 13),
       hp: 130,
       maxHp: 130
@@ -606,13 +658,17 @@ function trySpawnCenturyGenius(state, events) {
     feats: { duelsWon: 0, commissionsDone: 0 },
     traits: ["불세출의천재", pick(["쾌검선호", "내공중시", "지략가", "유강겸제"])],
     learnedArts: {},
+    primaryArtId: null,
+    bonds: {},
+    enlightenmentLogs: [],
     mentorLegacyId: null
   };
 
   if (targetSect) {
     const bestArtId = targetSect.ownedArtIds[targetSect.ownedArtIds.length - 1] || targetSect.ownedArtIds[0];
     if (bestArtId) {
-      char.learnedArts[bestArtId] = { mastery: 50, equipped: true };
+      char.learnedArts[bestArtId] = { mastery: 50, equipped: true, awakened: false };
+      char.primaryArtId = bestArtId;
     } else {
       const artId = createSignatureArt(state, char, targetSect.id);
       targetSect.ownedArtIds.push(artId);
@@ -639,9 +695,6 @@ function trySpawnCenturyGenius(state, events) {
   });
 }
 
-// ---------------------------------------------------------
-// 2-C. 일반 재야 신진 무인 자연 유입
-// ---------------------------------------------------------
 function processWandererInflow(state) {
   const activeSects = getActiveSects(state);
   const unaffiliated = Object.values(state.characters || {}).filter(
@@ -652,9 +705,7 @@ function processWandererInflow(state) {
 
   const pool = getPool(state);
   const counts = { 문파: 0, 세가: 0, 방파: 0, 교단: 0 };
-  for (const s of activeSects) {
-    if (s.orgType in counts) counts[s.orgType] += 1;
-  }
+  for (const s of activeSects) if (s.orgType in counts) counts[s.orgType] += 1;
   for (const u of unaffiliated) {
     const mapped = ORIGIN_TO_ORG[u.origin]?.orgType;
     if (mapped && mapped in counts) counts[mapped] += 1;
@@ -670,7 +721,6 @@ function processWandererInflow(state) {
 
   const spawnCount = unaffiliated.length <= 4 ? 2 : 1;
   const year = state.meta.worldYear;
-
   const usedClanSurnames = new Set(
     activeSects.filter((s) => s.orgType === "세가" && s.lineage?.surname).map((s) => s.lineage.surname)
   );
@@ -690,10 +740,12 @@ function processWandererInflow(state) {
 
     const givenName = pick(pool.givenSyllables) + pick(pool.givenSyllables);
     const age = 18 + Math.floor(Math.random() * 11);
+    const talentGrade = rollTalentGrade({ allowCentury: false });
+    const con = rollConstitution({ chance: 0.045 });
+    const isHigh = talentGrade === "prodigy" || talentGrade === "genius";
+    const baseRank = isHigh ? 1 : Math.random() < 0.35 ? 1 : 0;
 
-    const isProdigy = Math.random() < 0.05;
-    const baseRank = isProdigy ? 1 : Math.random() < 0.35 ? 1 : 0;
-
+    const statBonus = talentGrade === "genius" ? 16 : talentGrade === "prodigy" ? 10 : talentGrade === "gifted" ? 5 : 0;
     const char = {
       id,
       familyName,
@@ -704,34 +756,41 @@ function processWandererInflow(state) {
       role: "무소속",
       status: "active",
       recruitType: "guest",
+      absGen: null,
+      joinOrder: null,
       loyalty: 55,
       masterId: null,
       activity: null,
-      talentTier: isProdigy ? "prodigy" : "normal",
+      talentGrade,
+      talentTier: isHigh ? "prodigy" : "normal",
+      constitution: con,
+      fortune: 20 + Math.floor(Math.random() * 75),
       ambition: 55 + Math.floor(Math.random() * 38),
       timeline: { birthYear: year - age, joinYear: null, deathYear: null },
       family: { parentIds: [], childrenIds: [] },
-      realm: { rankIndex: baseRank, exp: 10 + Math.floor(Math.random() * 25), bottleneck: false, bottleneckTurns: 0, seclusionBonus: 0 },
+      realm: { rankIndex: baseRank, exp: 5 + Math.floor(Math.random() * 20), bottleneck: false, bottleneckTurns: 0, seclusionBonus: 0, limitBreakCount: 0 },
       stats: {
-        physique: isProdigy ? 68 + Math.floor(Math.random() * 14) : 45 + Math.floor(Math.random() * 28),
-        insight: isProdigy ? 75 + Math.floor(Math.random() * 11) : 48 + Math.floor(Math.random() * 26),
-        mind: isProdigy ? 66 + Math.floor(Math.random() * 14) : 46 + Math.floor(Math.random() * 26),
+        physique: 45 + statBonus + Math.floor(Math.random() * 24),
+        insight: 48 + statBonus + Math.floor(Math.random() * 24),
+        mind: 46 + statBonus + Math.floor(Math.random() * 24),
         hp: 100,
         maxHp: 100
       },
       agingDecay: 0,
       feats: { duelsWon: 0, commissionsDone: 0 },
-      traits: isProdigy
-        ? ["기재", pick(["쾌검선호", "내공중시", "지략가"])]
+      traits: isHigh
+        ? [getTalentInfo({ talentGrade }).name, pick(["쾌검선호", "내공중시", "지략가"])]
         : [pick(["의협심", "실리주의", "고고함", "호탕함"])],
       learnedArts: {},
+      primaryArtId: null,
+      bonds: {},
+      enlightenmentLogs: [],
       mentorLegacyId: null
     };
 
-    if (baseRank >= 1 && (isProdigy || Math.random() < 0.5)) {
+    if (baseRank >= 1 && (isHigh || Math.random() < 0.5)) {
       createSignatureArt(state, char, null);
     }
-
     state.characters[id] = char;
   }
 }
@@ -747,7 +806,7 @@ function weightedPick(items) {
 }
 
 // ---------------------------------------------------------
-// 3. 무소속 고수의 개파 · 창가
+// 3. 무소속 고수의 개파 · 창가 (개파조사 absGen 0, joinOrder 1)
 // ---------------------------------------------------------
 function processFoundings(state, events) {
   const activeSects = getActiveSects(state);
@@ -760,22 +819,16 @@ function processFoundings(state, events) {
 
   const emptyRegions = regions.filter(([, reg]) => reg.controllerSectId === null);
   const sectCountByRegion = {};
-  for (const s of activeSects) {
-    sectCountByRegion[s.regionId] = (sectCountByRegion[s.regionId] || 0) + 1;
-  }
+  for (const s of activeSects) sectCountByRegion[s.regionId] = (sectCountByRegion[s.regionId] || 0) + 1;
 
   const candidateRegions =
     emptyRegions.length > 0
       ? emptyRegions
-      : regions
-          .slice()
-          .sort((a, b) => (sectCountByRegion[a[0]] || 0) - (sectCountByRegion[b[0]] || 0))
-          .slice(0, 4);
+      : regions.slice().sort((a, b) => (sectCountByRegion[a[0]] || 0) - (sectCountByRegion[b[0]] || 0)).slice(0, 4);
 
   const unaffiliated = Object.values(state.characters || {}).filter(
     (c) => c.status === "active" && c.sectId === null
   );
-
   const usedClanSurnames = new Set(
     activeSects.filter((s) => s.orgType === "세가" && s.lineage?.surname).map((s) => s.lineage.surname)
   );
@@ -797,8 +850,7 @@ function processFoundings(state, events) {
     }
 
     const scarcityBoost = activeSects.length < 12 ? 0.06 : 0;
-    const chance =
-      (genius ? 0.28 : 0.10) + scarcityBoost + (char.ambition - 66) * 0.004 + (char.realm.rankIndex - 2) * 0.05;
+    const chance = (genius ? 0.28 : 0.10) + scarcityBoost + (char.ambition - 66) * 0.004 + (char.realm.rankIndex - 2) * 0.05;
     if (Math.random() > chance) continue;
 
     const [regionId, region] = pick(candidateRegions);
@@ -834,7 +886,12 @@ function processFoundings(state, events) {
       vassalIds: [],
       pacts: {},
       relicIds: [],
+      nextJoinOrder: 2,
+      commissionsDoneThisTurn: 0,
+      schismDoctrine: null,
       lastApprenticeYear: 0,
+      lastJointTrainingYear: 0,
+      lastExchangeYear: 0,
       lineage: {
         founderId: char.id,
         parentSectId: null,
@@ -851,7 +908,7 @@ function processFoundings(state, events) {
       historyScore: 45 + char.realm.rankIndex * 18,
       leaderId: char.id,
       aiProfile: effectiveProfile.aiProfile,
-      resources: { silver: 260, pills: 0, elixirs: 0, herbs: 2, reputation: genius ? 110 : 35 },
+      resources: { silver: 220, pills: 0, elixirs: 0, herbs: 2, intel: 0, reputation: genius ? 110 : 35 },
       facilities: { trainingGround: 1, library: 1, apothecary: 0, escortAgency: 0 },
       ownedArtIds: [...artIds],
       relations: {}
@@ -860,12 +917,12 @@ function processFoundings(state, events) {
     char.sectId = sectId;
     char.role = ROLE_BY_ORG[effectiveProfile.orgType];
     char.recruitType = "founder";
+    char.absGen = 0;
+    char.joinOrder = 1;
     char.loyalty = 100;
     char.timeline.joinYear = year;
 
-    if (!region.controllerSectId) {
-      region.controllerSectId = sectId;
-    }
+    if (!region.controllerSectId) region.controllerSectId = sectId;
     region.wilderness = Math.max(0, region.wilderness - 18);
 
     spawnDisciplesForSect(state, state.sects[sectId], 3);
@@ -883,7 +940,7 @@ function processFoundings(state, events) {
 }
 
 // ---------------------------------------------------------
-// 4. 세력 성장 · 위상 심사 · 강등 · 분파 · 멸문 유적화
+// 4. 세력 성장 · 위상 심사 · 강등 · 분파(노선 분화) · 멸문 유적화
 // ---------------------------------------------------------
 function processSectLifecycle(state, events) {
   const year = state.meta.worldYear;
@@ -918,13 +975,20 @@ function processSectLifecycle(state, events) {
     }
 
     if (!sect.isPlayer) {
-      let income = 38 + sect.tier * 32 - living.length * 9;
+      let income = 36 + sect.tier * 32 - living.length * 9;
       if (sect.suzerainId && state.sects?.[sect.suzerainId]?.status === "active") {
         const tribute = Math.max(10, Math.round(Math.max(0, income) * 0.15));
         income -= tribute;
         state.sects[sect.suzerainId].resources.silver += tribute;
       }
       sect.resources.silver += income;
+
+      // NPC 장경각 자동 성장 (위상에 맞춰 점진적 증축)
+      const targetLib = Math.min(5, Math.max(1, sect.tier + 1));
+      if ((sect.facilities.library || 1) < targetLib && sect.resources.silver > 400 && Math.random() < 0.08) {
+        sect.facilities.library += 1;
+        sect.resources.silver -= 260;
+      }
 
       const passiveCap = PASSIVE_REP_CAP_BY_TIER[sect.tier] ?? 170;
       const expectedTopRank = Math.min(yearCap, 2 + Math.floor(sect.tier * 0.7));
@@ -937,11 +1001,10 @@ function processSectLifecycle(state, events) {
       }
 
       const maxCap = 4 + sect.tier * 2;
-      if (living.length < maxCap && sect.resources.silver > 140 && Math.random() < 0.25) {
+      if (living.length < maxCap && sect.resources.silver > 140 && Math.random() < 0.24) {
         spawnDisciplesForSect(state, sect, 1);
       }
 
-      // 대문파 이상 NPC가 가끔 문파 신물 제작
       if (
         state.meta.season === 1 &&
         sect.tier >= 3 &&
@@ -1006,8 +1069,7 @@ function processSectLifecycle(state, events) {
         }
       } else if (evaluatedTier < prevTier && prevTier >= 2 && !isSupreme) {
         const req = TIER_REQUIREMENTS[prevTier];
-        const clearlyDeclined =
-          topRank < req.reqRank - 1 && sect.historyScore < req.score * 0.78 && !hasActiveGenius;
+        const clearlyDeclined = topRank < req.reqRank - 1 && sect.historyScore < req.score * 0.78 && !hasActiveGenius;
         if (clearlyDeclined) {
           ms.lowActivityYears += 1;
           if (ms.lowActivityYears >= 12) {
@@ -1054,6 +1116,304 @@ function processSectLifecycle(state, events) {
   }
 }
 
+// ---------------------------------------------------------
+// 4-B. 분파 원류 계승·노선 분화 무공 & 전 NPC 문파 상시 자율 무공 창안/개량
+// ---------------------------------------------------------
+function buildSchismDoctrine(rebel, parentArt, branchAlignment) {
+  const traits = rebel.traits || [];
+  const origStyle = parentArt?.styleTag || "강";
+
+  if (traits.includes("쾌검선호") || traits.includes("자유분방")) {
+    return {
+      style: origStyle === "쾌" ? "변" : "쾌",
+      element: parentArt?.element || "무",
+      shiftToInner: false,
+      summary: "원류 무공의 무거움을 덜어내고 극한의 속도와 변화로 재해석하는 쾌·변 노선",
+      evolvedFromParent: false
+    };
+  }
+  if (traits.includes("내공중시") || traits.includes("은둔성향")) {
+    return {
+      style: "유",
+      element: parentArt?.element || "무",
+      shiftToInner: true,
+      summary: "겉초식보다 원류에 담긴 기운의 근본을 내공 심법으로 승화시키는 내공 노선",
+      evolvedFromParent: false
+    };
+  }
+  if (branchAlignment === "사파" || branchAlignment === "마교" || traits.includes("냉혹함")) {
+    return {
+      style: "패",
+      element: Math.random() < 0.5 ? "음" : "독",
+      shiftToInner: false,
+      summary: "원류의 정공 틀을 깨고 극한의 살초와 패도로 밀어붙이는 패도 노선",
+      evolvedFromParent: false
+    };
+  }
+  const altStyles = STYLE_TAGS.filter((t) => t !== origStyle);
+  const chosenStyle = pick(altStyles);
+  return {
+    style: chosenStyle,
+    element: parentArt?.element || "무",
+    shiftToInner: false,
+    summary: `원류 무공의 뿌리를 계승하되 '${STYLE_LABELS[chosenStyle] || chosenStyle}'의 묘리로 발전시킨 독자 노선`,
+    evolvedFromParent: false
+  };
+}
+
+function processAutonomousNpcArts(state, events) {
+  const year = state.meta.worldYear;
+  const cal = getCal(state);
+  const seasonText = SEASONS[state.meta.season] || "";
+  const pool = getPool(state);
+
+  const npcSects = getActiveSects(state).filter((s) => !s.isPlayer);
+  if (npcSects.length === 0) return;
+
+  const usedNames = new Set(Object.values(state.martialArts || {}).map((a) => a.name));
+  let createdThisTurn = 0;
+
+  // 1) 최우선: 분파가 원류 무공의 특성을 살려 자기 노선으로 분화 창안 (개파 5년+ 경과 시)
+  for (const sect of npcSects) {
+    if (createdThisTurn >= 2) break;
+    if (!sect.lineage?.parentSectId || !sect.schismDoctrine || sect.schismDoctrine.evolvedFromParent) continue;
+    if (year - (sect.foundedYear || 1) < 5) continue;
+
+    const leader = sect.leaderId ? state.characters?.[sect.leaderId] : getActiveMembers(state, sect.id)[0];
+    if (!leader || leader.status !== "active" || (leader.realm?.rankIndex || 0) < 2) continue;
+
+    const parentArtId = sect.ownedArtIds[0];
+    const parentArt = parentArtId ? state.martialArts?.[parentArtId] : null;
+    if (!parentArt) continue;
+    if (Math.random() > 0.28) continue;
+
+    const doc = sect.schismDoctrine;
+    const category = doc.shiftToInner ? "내가심법" : parentArt.category;
+    const preset = getCategoryPreset(category);
+    const libLv = Number(sect.facilities?.library) || 1;
+    const rankEval = evaluateArtEvolutionUpgrade(state, parentArt, leader, libLv);
+    const rankedUp = rankEval.canRankUp && Math.random() < rankEval.rankUpChance * 0.7;
+    const finalRank = rankedUp ? rankEval.targetRankIfRankUp : parentArt.rankIndex;
+
+    let artName = `${sect.name.slice(0, 2)}${pick(pool.sectCores)}${category}`;
+    if (usedNames.has(artName)) artName = `${pick(pool.sectPrefixes)}${parentArt.name.slice(0, 2)}${category}`;
+    usedNames.add(artName);
+
+    const artId = nextId(state, "art");
+    const rootKeywords = (parentArt.evolution?.keywords || []).slice(0, 2);
+    const newArt = {
+      id: artId,
+      name: artName,
+      category,
+      styleTag: doc.style || preset.defaultStyle,
+      element: doc.element || parentArt.element || "무",
+      rankIndex: finalRank,
+      integrity: "intact",
+      originSectId: sect.id,
+      creatorId: leader.id,
+      createdYear: year,
+      evolution: {
+        parentArtId: parentArt.id,
+        generation: (parentArt.evolution?.generation || 1) + 1,
+        keywords: Array.from(new Set([...rootKeywords, "분파분화", category])).slice(0, 4),
+        schismDoctrine: doc.summary
+      },
+      combat: {
+        powerCoef: Number(clamp((parentArt.combat?.powerCoef || 1.1) + (rankedUp ? 0.13 : 0.08), 1.05, 2.45).toFixed(2)),
+        qiCost: (parentArt.combat?.qiCost || 10) + 2,
+        counterTags: [...preset.counterTags],
+        weakTags: [...preset.weakTags]
+      },
+      lore: {
+        summary: `${sect.name}의 ${fullName(leader)}이(가) 원류 '${parentArt.name}'의 뿌리를 계승하되 ${doc.summary}(으)로 재해석해 창안한 분파 진전 ${category}.`,
+        moves: [`${pick(pool.sectPrefixes)}원류변식`, `${pick(pool.sectCores)}파생식`, "독파종식"]
+      },
+      enlightenmentNotes: [
+        {
+          year,
+          charId: leader.id,
+          charName: fullName(leader),
+          kind: "schism_art",
+          text: `원류 '${parentArt.name}'의 특성을 품고 분파 독자 노선(${doc.summary})으로 가지를 뻗어 '${artName}'을(를) 완성했다.`
+        }
+      ]
+    };
+
+    state.martialArts[artId] = newArt;
+    sect.ownedArtIds.push(artId);
+    leader.learnedArts[artId] = { mastery: 62, equipped: true, awakened: false };
+    leader.primaryArtId = artId;
+    doc.evolvedFromParent = true;
+    sect.resources.reputation += 24;
+    createdThisTurn += 1;
+
+    pushEvent(state, events, {
+      type: "schism_art_created",
+      importance: 3,
+      refs: { sectIds: [sect.id, sect.lineage.parentSectId].filter(Boolean), charIds: [leader.id], artIds: [parentArt.id, artId] },
+      outcome: { artId, parentArtId: parentArt.id, rankIndex: finalRank, rankedUp },
+      narrative: `${cal} ${year}년 ${seasonText}, 분파 ${sect.name}의 ${fullName(leader)}이(가) 원류 '${parentArt.name}'의 뿌리를 자기들의 방향(${doc.summary})으로 발전시켜 독자 ${REALM_NAMES[finalRank]}급 비급 '${artName}'을(를) 창안했다.`
+    });
+  }
+
+  // 2) 일반 NPC 문파들의 상시 자율 무공 창안 · 개량 (위상별 소장 상한 & 엄격 등급 난이도 준수)
+  const shuffled = npcSects.slice().sort(() => Math.random() - 0.5);
+  for (const sect of shuffled) {
+    if (createdThisTurn >= 2) break;
+    const cap = ART_CAPACITY_BY_TIER[sect.tier] ?? 3;
+    if ((sect.ownedArtIds?.length || 0) >= cap) continue;
+
+    const topMaster = getActiveMembers(state, sect.id)
+      .sort((a, b) => b.realm.rankIndex - a.realm.rankIndex || b.stats.insight - a.stats.insight)[0];
+    if (!topMaster || (topMaster.realm?.rankIndex || 0) < 2) continue;
+
+    const con = getConstitutionInfo(topMaster);
+    const genius = isCenturyGenius(topMaster);
+    const baseProb = 0.035 + (sect.tier || 0) * 0.015 + (genius ? 0.08 : 0) + (con?.id === "dao_embryo" ? 0.05 : 0);
+    if (Math.random() > baseProb) continue;
+
+    const libLv = Number(sect.facilities?.library) || 1;
+    // 분파라면 자신이 만든 분파 무공을 우선 개량, 아니면 최신 완본 개량 또는 1세대 신규 창안
+    const ownIntactArts = (sect.ownedArtIds || [])
+      .map((id) => state.martialArts?.[id])
+      .filter((a) => a && a.integrity === "intact");
+
+    const preferEvolve = ownIntactArts.length > 0 && Math.random() < 0.62;
+
+    if (preferEvolve) {
+      const parentArt = ownIntactArts[ownIntactArts.length - 1];
+      if ((parentArt.evolution?.generation || 1) >= 1 + libLv) continue;
+
+      const rankEval = evaluateArtEvolutionUpgrade(state, parentArt, topMaster, libLv);
+      const rankedUp = rankEval.canRankUp && Math.random() < rankEval.rankUpChance;
+      const finalRank = rankedUp ? rankEval.targetRankIfRankUp : parentArt.rankIndex;
+      const preset = getCategoryPreset(parentArt.category);
+
+      let artName = `${pick(pool.sectPrefixes)}${pick(pool.sectCores)}${rankedUp ? "절학" : "개량"}${parentArt.category.slice(0, 1)}결`;
+      if (usedNames.has(artName)) artName = `${sect.name.slice(0, 2)}${pick(pool.sectCores)}${parentArt.category}`;
+      usedNames.add(artName);
+
+      const artId = nextId(state, "art");
+      state.martialArts[artId] = {
+        id: artId,
+        name: artName,
+        category: parentArt.category,
+        styleTag: parentArt.styleTag || preset.defaultStyle,
+        element: parentArt.element || "무",
+        rankIndex: finalRank,
+        integrity: "intact",
+        originSectId: sect.id,
+        creatorId: topMaster.id,
+        createdYear: year,
+        evolution: {
+          parentArtId: parentArt.id,
+          generation: (parentArt.evolution?.generation || 1) + 1,
+          keywords: Array.from(new Set([...(parentArt.evolution?.keywords || []).slice(0, 2), "자율개량", parentArt.category])).slice(0, 4),
+          schismDoctrine: null
+        },
+        combat: {
+          powerCoef: Number(clamp((parentArt.combat?.powerCoef || 1.1) + (rankedUp ? 0.13 : 0.07), 1.05, 2.5).toFixed(2)),
+          qiCost: (parentArt.combat?.qiCost || 10) + (rankedUp ? 4 : 2),
+          counterTags: [...(parentArt.combat?.counterTags || preset.counterTags)],
+          weakTags: [...(parentArt.combat?.weakTags || preset.weakTags)]
+        },
+        lore: {
+          summary: `${sect.name}의 ${fullName(topMaster)}이(가) '${parentArt.name}'을(를) 갈고닦아 ${rankedUp ? REALM_NAMES[finalRank] + "급으로 격상시킨" : "완성도를 끌어올린"} ${parentArt.category}.`,
+          moves: [`${pick(pool.sectPrefixes)}개량식`, `${pick(pool.sectCores)}연환식`, "진전종식"]
+        },
+        enlightenmentNotes: [
+          {
+            year,
+            charId: topMaster.id,
+            charName: fullName(topMaster),
+            kind: "art_evolved",
+            text: `${fullName(topMaster)}이(가) '${parentArt.name}'을(를) 발전시켜 '${artName}'을(를) 남겼다.`
+          }
+        ]
+      };
+
+      sect.ownedArtIds.push(artId);
+      topMaster.learnedArts[artId] = { mastery: 58, equipped: true, awakened: false };
+      topMaster.primaryArtId = artId;
+      sect.resources.reputation += (rankedUp ? 25 : 12) + finalRank * 5;
+      createdThisTurn += 1;
+
+      if (rankedUp || finalRank >= 3) {
+        pushEvent(state, events, {
+          type: "npc_art_evolved",
+          importance: finalRank >= 4 || rankedUp ? 3 : 2,
+          refs: { sectIds: [sect.id], charIds: [topMaster.id], artIds: [parentArt.id, artId] },
+          outcome: { artId, rankIndex: finalRank, rankedUp },
+          narrative: `${cal} ${year}년 ${seasonText}, ${sect.name}의 ${fullName(topMaster)}이(가) '${parentArt.name}'을(를) 개량해 ${REALM_NAMES[finalRank]}급 신공 '${artName}'을(를) 정립했다.`
+        });
+      }
+    } else {
+      // 1세대 신규 백지 창안 (창안자 경지 - 1 규칙 엄격 적용)
+      const rankPlan = getArtCreationTargetRank(state, topMaster, libLv);
+      const greatSuccess = rankPlan.greatSuccessChance > 0 && Math.random() < rankPlan.greatSuccessChance;
+      const finalRank = greatSuccess ? rankPlan.greatSuccessRank : rankPlan.baseRank;
+
+      const ownedCats = new Set(ownIntactArts.map((a) => a.category));
+      const freshCats = MARTIAL_ART_CATEGORIES.filter((c) => !ownedCats.has(c));
+      const category = pick(freshCats.length ? freshCats : MARTIAL_ART_CATEGORIES);
+      const preset = getCategoryPreset(category);
+
+      let artName = `${pick(pool.sectPrefixes)}${pick(pool.sectCores)}${category}`;
+      if (usedNames.has(artName)) artName = `${sect.name.slice(0, 2)}${pick(pool.sectCores)}${category}`;
+      usedNames.add(artName);
+
+      const artId = nextId(state, "art");
+      state.martialArts[artId] = {
+        id: artId,
+        name: artName,
+        category,
+        styleTag: Math.random() < 0.65 ? preset.defaultStyle : pick(STYLE_TAGS),
+        element: pickElementForCategory(category),
+        rankIndex: finalRank,
+        integrity: "intact",
+        originSectId: sect.id,
+        creatorId: topMaster.id,
+        createdYear: year,
+        evolution: { parentArtId: null, generation: 1, keywords: ["문파창안", category], schismDoctrine: null },
+        combat: {
+          powerCoef: Number(clamp(1.04 + finalRank * 0.13 + (greatSuccess ? 0.08 : 0), 1.04, 2.4).toFixed(2)),
+          qiCost: 10 + finalRank * 3,
+          counterTags: [...preset.counterTags],
+          weakTags: [...preset.weakTags]
+        },
+        lore: {
+          summary: `${sect.name}의 ${fullName(topMaster)}이(가) 문파 무학의 폭을 넓히기 위해 독자 창안한 ${REALM_NAMES[finalRank]}급 ${category}.`,
+          moves: [`${pick(pool.sectPrefixes)}기초식`, `${pick(pool.sectCores)}파공식`, "독존종식"]
+        },
+        enlightenmentNotes: [
+          {
+            year,
+            charId: topMaster.id,
+            charName: fullName(topMaster),
+            kind: "art_created",
+            text: `${fullName(topMaster)}이(가) 문파의 새 계열 무공 '${artName}'을(를) 창안했다.`
+          }
+        ]
+      };
+
+      sect.ownedArtIds.push(artId);
+      topMaster.learnedArts[artId] = { mastery: 52, equipped: Object.values(topMaster.learnedArts || {}).filter((x) => x.equipped).length < 3, awakened: false };
+      sect.resources.reputation += 14 + finalRank * 6;
+      createdThisTurn += 1;
+
+      if (finalRank >= 2 || greatSuccess) {
+        pushEvent(state, events, {
+          type: "npc_art_created",
+          importance: finalRank >= 3 || greatSuccess ? 3 : 2,
+          refs: { sectIds: [sect.id], charIds: [topMaster.id], artIds: [artId] },
+          outcome: { artId, rankIndex: finalRank, greatSuccess },
+          narrative: `${cal} ${year}년 ${seasonText}, ${sect.name}의 ${fullName(topMaster)}이(가) 독자 ${REALM_NAMES[finalRank]}급 ${category} '${artName}'을(를) 창안해 장경각에 봉안했다.`
+        });
+      }
+    }
+  }
+}
+
 function createNpcRelic(state, sect, events) {
   const pool = getPool(state);
   const year = state.meta.worldYear;
@@ -1092,11 +1452,8 @@ function evaluateSectTier(state, sect, ctx) {
   const year = state.meta.worldYear;
   const ms = ensureSectMilestones(sect);
   const fastTrack = ctx.hasActiveGenius || year <= (ms.geniusFastTrackUntil || 0);
-
   const effectivePeakRank =
-    year - (ms.peakAchievedYear || 0) <= 25
-      ? Math.max(ctx.topRank, ms.peakRankAchieved || 0)
-      : ctx.topRank;
+    year - (ms.peakAchievedYear || 0) <= 25 ? Math.max(ctx.topRank, ms.peakRankAchieved || 0) : ctx.topRank;
 
   for (let tier = 4; tier >= 1; tier--) {
     const req = TIER_REQUIREMENTS[tier];
@@ -1109,7 +1466,6 @@ function evaluateSectTier(state, sect, ctx) {
     if (effectivePeakRank < req.reqRank) continue;
     if (req.reqEvolvedArt && !ctx.hasEvolvedArt && !fastTrack) continue;
     if (req.reqMajorFeat && (ms.majorFeats || 0) < 1 && !ctx.hasActiveGenius) continue;
-
     return tier;
   }
   return 0;
@@ -1136,12 +1492,14 @@ function tryTriggerSchism(state, sect, members, events) {
   const usedNames = new Set(Object.values(state.sects || {}).map((s) => s.name));
   const baseRoot = sect.name.replace(/^[가-힣]{1,2}씨\s+/, "");
   let branchName = `${pick(pool.sectPrefixes)}${baseRoot}`;
-  if (usedNames.has(branchName)) {
-    branchName = `${rebel.familyName}파 ${baseRoot}`;
-  }
+  if (usedNames.has(branchName)) branchName = `${rebel.familyName}파 ${baseRoot}`;
 
   const carriedArts = sect.ownedArtIds.slice(0, Math.max(1, Math.ceil(sect.ownedArtIds.length / 2)));
-  const branchAlignment = sect.alignment === "정파" && rebel.ambition >= 92 ? "사파" : sect.alignment;
+  const rootArt = carriedArts[0] ? state.martialArts?.[carriedArts[0]] : null;
+  const branchAlignment = sect.alignment === "정파" && rebel.ambition >= 90 ? "사파" : sect.alignment;
+  const doctrine = buildSchismDoctrine(rebel, rootArt, branchAlignment);
+
+  const followers = members.filter((m) => m.id !== sect.leaderId && m.id !== rebel.id).slice(0, 2);
 
   state.sects[branchId] = {
     id: branchId,
@@ -1159,24 +1517,18 @@ function tryTriggerSchism(state, sect, members, events) {
     vassalIds: [],
     pacts: {},
     relicIds: [],
+    nextJoinOrder: 2 + followers.length,
+    commissionsDoneThisTurn: 0,
+    schismDoctrine: doctrine,
     lastApprenticeYear: 0,
-    lineage: {
-      founderId: rebel.id,
-      parentSectId: sect.id,
-      surname: null,
-      generationCount: 1
-    },
-    milestones: {
-      peakRankAchieved: rebel.realm.rankIndex,
-      peakAchievedYear: year,
-      majorFeats: 0,
-      geniusFastTrackUntil: 0,
-      lowActivityYears: 0
-    },
+    lastJointTrainingYear: 0,
+    lastExchangeYear: 0,
+    lineage: { founderId: rebel.id, parentSectId: sect.id, surname: null, generationCount: 1 },
+    milestones: { peakRankAchieved: rebel.realm.rankIndex, peakAchievedYear: year, majorFeats: 0, geniusFastTrackUntil: 0, lowActivityYears: 0 },
     historyScore: Math.floor(sect.historyScore * 0.35),
     leaderId: rebel.id,
     aiProfile: "세력확장형",
-    resources: { silver: Math.floor(sect.resources.silver * 0.25), pills: 0, elixirs: 0, herbs: 1, reputation: 50 },
+    resources: { silver: Math.floor(sect.resources.silver * 0.25), pills: 0, elixirs: 0, herbs: 1, intel: 0, reputation: 50 },
     facilities: { trainingGround: 1, library: 1, apothecary: 0, escortAgency: 0 },
     ownedArtIds: carriedArts,
     relations: { [sect.id]: -65 }
@@ -1187,21 +1539,24 @@ function tryTriggerSchism(state, sect, members, events) {
 
   rebel.sectId = branchId;
   rebel.role = ROLE_BY_ORG[sect.orgType];
-  const followers = members
-    .filter((m) => m.id !== sect.leaderId && m.id !== rebel.id)
-    .slice(0, 2);
-  for (const f of followers) {
+  rebel.absGen = 0;
+  rebel.joinOrder = 1;
+  rebel.masterId = null;
+
+  followers.forEach((f, idx) => {
     f.sectId = branchId;
     f.role = "내문제자";
+    f.absGen = 1;
+    f.joinOrder = 2 + idx;
     f.masterId = rebel.id;
-  }
+  });
 
   pushEvent(state, events, {
     type: "sect_schism",
     importance: 3,
     refs: { sectIds: [sect.id, branchId], charIds: [rebel.id], artIds: carriedArts },
-    outcome: { parentSectId: sect.id, branchSectId: branchId },
-    narrative: `${cal} ${year}년 ${SEASONS[state.meta.season]}, ${sect.name}의 고수 ${fullName(rebel)}이(가) 무공 노선 갈등 끝에 제자들을 이끌고 '${branchName}'으로 분파했다.`
+    outcome: { parentSectId: sect.id, branchSectId: branchId, doctrine: doctrine.summary },
+    narrative: `${cal} ${year}년 ${SEASONS[state.meta.season]}, ${sect.name}의 고수 ${fullName(rebel)}이(가) 무학 노선 갈등(${doctrine.summary}) 끝에 제자들을 이끌고 '${branchName}'으로 분파했다.`
   });
 }
 
@@ -1211,7 +1566,6 @@ function extinguishSect(state, sect, reason, events) {
   sect.status = "extinct";
   sect.extinctYear = year;
 
-  // 종주/산하 관계 정리
   if (sect.suzerainId && state.sects?.[sect.suzerainId]) {
     state.sects[sect.suzerainId].vassalIds = (state.sects[sect.suzerainId].vassalIds || []).filter((id) => id !== sect.id);
     sect.suzerainId = null;
@@ -1227,7 +1581,6 @@ function extinguishSect(state, sect, reason, events) {
     region.wilderness = Math.min(100, region.wilderness + 25);
   }
 
-  // 멸문 유적 생성 및 비급 실전(lost) 처리
   const activeOtherSects = getActiveSects(state).filter((s) => s.id !== sect.id);
   const lostArtIds = [];
   for (const aId of sect.ownedArtIds || []) {
@@ -1261,7 +1614,7 @@ function extinguishSect(state, sect, reason, events) {
 }
 
 // ---------------------------------------------------------
-// 4-B. NPC 세력 간 자생 외교망 (관계 변동 · 혈맹 · 연혼 · 산하의탁 · 전면전)
+// 4-C. NPC 세력 간 자생 외교망 (정통성 경합 · 연혼 유전 · 산하의탁 · 전면전)
 // ---------------------------------------------------------
 function adjustPairRelation(sA, sB, delta) {
   sA.relations = sA.relations || {};
@@ -1280,28 +1633,25 @@ function processNpcDiplomacyAndWars(state, events) {
   const seasonText = SEASONS[state.meta.season] || "";
   const playerSect = state.sects?.[state.meta.playerSectId];
 
-  // 1) 모든 NPC 쌍의 이해관계 기반 우호도 자연 변동
   for (let i = 0; i < npcSects.length; i++) {
     for (let j = i + 1; j < npcSects.length; j++) {
       const a = npcSects[i];
       const b = npcSects[j];
       const isVassalPair = a.suzerainId === b.id || b.suzerainId === a.id;
       const isAllied = a.pacts?.[b.id] === "alliance";
+      const isParentBranch = a.lineage?.parentSectId === b.id || b.lineage?.parentSectId === a.id;
 
       let delta = 0;
-      if (a.regionId === b.regionId && !isVassalPair && !isAllied) {
-        delta -= 5; // 같은 거점 상권·입문생 경합
-      }
-      if (a.alignment === b.alignment) {
-        delta += 3;
-      } else if (
+      if (isParentBranch && !isAllied) delta -= 4; // 모문파-분파 정통성 갈등
+      if (a.regionId === b.regionId && !isVassalPair && !isAllied) delta -= 5;
+      if (a.alignment === b.alignment && !isParentBranch) delta += 3;
+      else if (
         (a.alignment === "정파" && (b.alignment === "마교" || b.alignment === "사파")) ||
         (b.alignment === "정파" && (a.alignment === "마교" || a.alignment === "사파"))
       ) {
         delta -= 4;
       }
 
-      // 공통의 적(-50 이하 대상) 공유 시 결속
       const hasCommonEnemy = activeSects.some(
         (other) =>
           other.id !== a.id &&
@@ -1310,23 +1660,16 @@ function processNpcDiplomacyAndWars(state, events) {
           (b.relations?.[other.id] || 0) <= -50
       );
       if (hasCommonEnemy) delta += 6;
-
       if (delta !== 0) adjustPairRelation(a, b, delta);
     }
   }
 
-  // 2) 산하 의탁 및 배신 독립 (연 1건 제한)
   let vassalEventDone = false;
   for (const s of npcSects) {
     if (vassalEventDone) break;
-
     if (s.suzerainId) {
       const suz = state.sects?.[s.suzerainId];
-      if (!suz || suz.status !== "active") {
-        s.suzerainId = null;
-        continue;
-      }
-      // 종주 문파가 쇠퇴하거나 위상 격차가 좁혀지면 독립 선언(배신)
+      if (!suz || suz.status !== "active") { s.suzerainId = null; continue; }
       if (suz.tier <= s.tier + 1 && Math.random() < 0.25) {
         s.suzerainId = null;
         suz.vassalIds = (suz.vassalIds || []).filter((id) => id !== s.id);
@@ -1335,8 +1678,7 @@ function processNpcDiplomacyAndWars(state, events) {
           type: "vassal_independent",
           importance: 3,
           refs: { sectIds: [s.id, suz.id] },
-          outcome: { rebelId: s.id, formerSuzerainId: suz.id },
-          narrative: `${cal} ${year}년 ${seasonText}, 세력을 키운 ${s.name}이(가) 종주 ${suz.name}의 위세가 기운 틈을 타 공납을 끊고 독립을 선포했다.`
+          narrative: `${cal} ${year}년 ${seasonText}, 세력을 키운 ${s.name}이(가) 종주 ${suz.name}의 위세가 기운 틈을 타 독립을 선포했다.`
         });
         vassalEventDone = true;
       }
@@ -1353,22 +1695,19 @@ function processNpcDiplomacyAndWars(state, events) {
           type: "vassal_pledged",
           importance: 2,
           refs: { sectIds: [s.id, protector.id] },
-          outcome: { vassalId: s.id, suzerainId: protector.id },
-          narrative: `${cal} ${year}년 ${seasonText}, 신생 ${s.name}이(가) 강대 세력 ${protector.name}의 산하에 의탁해 보호를 청했다.`
+          narrative: `${cal} ${year}년 ${seasonText}, 신생 ${s.name}이(가) 강대 세력 ${protector.name}의 산하에 의탁했다.`
         });
         vassalEventDone = true;
       }
     }
   }
 
-  // 3) 혈맹 체결 · 합동 수련 · 혈족(세가) 연혼 (연 1건 제한)
   let allianceEventDone = false;
   for (let i = 0; i < npcSects.length && !allianceEventDone; i++) {
     for (let j = i + 1; j < npcSects.length && !allianceEventDone; j++) {
       const a = npcSects[i];
       const b = npcSects[j];
-      const rel = a.relations?.[b.id] || 0;
-      if (rel < 70) continue;
+      if ((a.relations?.[b.id] || 0) < 70) continue;
 
       if (a.pacts?.[b.id] !== "alliance") {
         a.pacts = a.pacts || {};
@@ -1379,24 +1718,21 @@ function processNpcDiplomacyAndWars(state, events) {
           type: "alliance_formed",
           importance: 2,
           refs: { sectIds: [a.id, b.id] },
-          outcome: { pact: "alliance" },
           narrative: `${cal} ${year}년 ${seasonText}, 돈독한 교류를 이어온 ${a.name}과(와) ${b.name}이(가) 세교의 혈맹을 맺었다.`
         });
         allianceEventDone = true;
       } else if (a.orgType === "세가" && b.orgType === "세가" && Math.random() < 0.14) {
-        // 혈족 간 연혼 -> 고자질 기재 2세 탄생
         spawnMarriageHeir(state, a, b, events);
         allianceEventDone = true;
       } else if (Math.random() < 0.12) {
         for (const c of [...getActiveMembers(state, a.id), ...getActiveMembers(state, b.id)]) {
-          c.realm.exp = Number(clamp((c.realm.exp || 0) + 2.5, 0, 100).toFixed(2));
+          c.realm.exp = Number(clamp((c.realm.exp || 0) + 1.5, 0, 100).toFixed(2));
         }
         allianceEventDone = true;
       }
     }
   }
 
-  // 4) 경쟁 비무(-30 ~ -69) 또는 혈원 전면 문파전(-70 이하) — 연 1건 제한
   let conflictDone = false;
   for (let i = 0; i < npcSects.length && !conflictDone; i++) {
     for (let j = i + 1; j < npcSects.length && !conflictDone; j++) {
@@ -1405,9 +1741,9 @@ function processNpcDiplomacyAndWars(state, events) {
       if (getActiveMembers(state, a.id).length === 0 || getActiveMembers(state, b.id).length === 0) continue;
 
       const rel = a.relations?.[b.id] || 0;
+      const isParentBranch = a.lineage?.parentSectId === b.id || b.lineage?.parentSectId === a.id;
 
-      if (rel <= -70 && Math.random() < 0.22) {
-        // 플레이어 문파에 중재·참전 요청 기회 제공 (명성 70+ 또는 위상 1+ & 대기 요청 없음)
+      if (rel <= -70 && Math.random() < (isParentBranch ? 0.30 : 0.22)) {
         if (
           playerSect &&
           playerSect.status === "active" &&
@@ -1429,22 +1765,17 @@ function processNpcDiplomacyAndWars(state, events) {
           break;
         }
 
-        // NPC 간 구원군 확인 후 전면 문파전 즉시 발발
         const allyA = findNpcWarAlly(state, a, b.id);
         const allyB = findNpcWarAlly(state, b, a.id);
         const warRes = simulateSectWar(state, a.id, b.id, {
           attackerAllySectId: allyA?.id || null,
           defenderAllySectId: allyB?.id || null
         });
-        if (warRes.ok && warRes.log) {
-          events.push(warRes.log);
-        }
+        if (warRes.ok && warRes.log) events.push(warRes.log);
         conflictDone = true;
-      } else if (rel <= -30 && rel > -70 && Math.random() < 0.08) {
+      } else if (rel <= -30 && rel > -70 && Math.random() < (isParentBranch ? 0.16 : 0.08)) {
         const matchRes = simulateSectMatch(state, a.id, b.id, { mode: "winner_stays" });
-        if (matchRes.ok && matchRes.log) {
-          events.push(matchRes.log);
-        }
+        if (matchRes.ok && matchRes.log) events.push(matchRes.log);
         conflictDone = true;
       }
     }
@@ -1471,6 +1802,18 @@ function spawnMarriageHeir(state, clanA, clanB, events) {
   const givenName = pick(pool.givenSyllables) + pick(pool.givenSyllables);
   const bestArtId = clanA.ownedArtIds[clanA.ownedArtIds.length - 1] || clanA.ownedArtIds[0];
 
+  const leaderA = clanA.leaderId ? state.characters?.[clanA.leaderId] : null;
+  const leaderB = clanB.leaderId ? state.characters?.[clanB.leaderId] : null;
+  const absGen = leaderA && typeof leaderA.absGen === "number" ? leaderA.absGen + 1 : 1;
+  const joinOrder = clanA.nextJoinOrder || 1;
+  clanA.nextJoinOrder = joinOrder + 1;
+
+  const talentGrade = rollTalentGrade({ minGradeIdx: 2, sectTier: clanA.tier, allowCentury: false });
+  const con =
+    (leaderA?.constitution && Math.random() < 0.3) ? structuredClone(leaderA.constitution) :
+    (leaderB?.constitution && Math.random() < 0.3) ? structuredClone(leaderB.constitution) :
+    rollConstitution({ chance: 0.08 });
+
   const heir = {
     id,
     familyName,
@@ -1481,25 +1824,33 @@ function spawnMarriageHeir(state, clanA, clanB, events) {
     role: "진전제자",
     status: "active",
     recruitType: "bloodline",
+    absGen,
+    joinOrder,
     loyalty: 95,
     masterId: clanA.leaderId || null,
     activity: null,
-    talentTier: "prodigy",
+    talentGrade,
+    talentTier: talentGrade === "prodigy" || talentGrade === "genius" ? "prodigy" : "normal",
+    constitution: con,
+    fortune: 35 + Math.floor(Math.random() * 60),
     ambition: 55 + Math.floor(Math.random() * 30),
     timeline: { birthYear: year - 14, joinYear: year, deathYear: null },
     family: { parentIds: [clanA.leaderId, clanB.leaderId].filter(Boolean), childrenIds: [] },
-    realm: { rankIndex: 0, exp: 20, bottleneck: false, bottleneckTurns: 0, seclusionBonus: 0 },
+    realm: { rankIndex: 0, exp: 12, bottleneck: false, bottleneckTurns: 0, seclusionBonus: 0, limitBreakCount: 0 },
     stats: {
-      physique: 68 + Math.floor(Math.random() * 14),
-      insight: 76 + Math.floor(Math.random() * 12),
-      mind: 68 + Math.floor(Math.random() * 14),
+      physique: 64 + Math.floor(Math.random() * 14),
+      insight: 72 + Math.floor(Math.random() * 14),
+      mind: 64 + Math.floor(Math.random() * 14),
       hp: 100,
       maxHp: 100
     },
     agingDecay: 0,
     feats: { duelsWon: 0, commissionsDone: 0 },
-    traits: ["기재", "명문혈통"],
-    learnedArts: bestArtId ? { [bestArtId]: { mastery: 25, equipped: true } } : {},
+    traits: [getTalentInfo({ talentGrade }).name, "명문혈통"],
+    learnedArts: bestArtId ? { [bestArtId]: { mastery: 20, equipped: true, awakened: false } } : {},
+    primaryArtId: bestArtId || null,
+    bonds: {},
+    enlightenmentLogs: [],
     mentorLegacyId: null
   };
 
@@ -1512,7 +1863,7 @@ function spawnMarriageHeir(state, clanA, clanB, events) {
     importance: 3,
     refs: { sectIds: [clanA.id, clanB.id], charIds: [id] },
     outcome: { heirId: id },
-    narrative: `${cal} ${year}년 ${SEASONS[state.meta.season]}, 두 명문 혈족 ${clanA.name}과(와) ${clanB.name}이(가) 연혼을 맺어 양가의 혈통을 이은 기재 ${fullName(heir)}이(가) 강호에 이름을 올렸다.`
+    narrative: `${cal} ${year}년 ${SEASONS[state.meta.season]}, 두 명문 혈족 ${clanA.name}과(와) ${clanB.name}이(가) 연혼을 맺어 양가의 혈통을 이은 ${getTalentInfo(heir).name} ${fullName(heir)}이(가) 강호에 이름을 올렸다.`
   });
 }
 
@@ -1558,27 +1909,15 @@ function evaluateNamedOrders(state, events) {
     .sort((a, b) => b.tier - a.tier || b.historyScore - a.historyScore);
 
   if (qualifiedClans.length >= 5) {
-    upsertNamedOrder(state, events, {
-      key: "clan_order",
-      title: ord.clanTier2,
-      orgType: "세가",
-      memberSectIds: qualifiedClans.slice(0, 5).map((s) => s.id)
-    });
+    upsertNamedOrder(state, events, { key: "clan_order", title: ord.clanTier2, orgType: "세가", memberSectIds: qualifiedClans.slice(0, 5).map((s) => s.id) });
   } else if (qualifiedClans.length >= 3) {
-    upsertNamedOrder(state, events, {
-      key: "clan_order",
-      title: ord.clanTier1,
-      orgType: "세가",
-      memberSectIds: qualifiedClans.slice(0, 3).map((s) => s.id)
-    });
+    upsertNamedOrder(state, events, { key: "clan_order", title: ord.clanTier1, orgType: "세가", memberSectIds: qualifiedClans.slice(0, 3).map((s) => s.id) });
   }
 
   const qualifiedSects = activeSects
     .filter((s) => s.orgType === "문파" && s.alignment !== "마교" && s.tier >= 2 && year - s.foundedYear >= 20)
     .sort((a, b) => b.tier - a.tier || b.historyScore - a.historyScore);
-
   const pillarSects = qualifiedSects.filter((s) => s.tier >= 3).length;
-
   const qualifiedGangs = activeSects
     .filter((s) => s.orgType === "방파" && s.tier >= 2 && year - s.foundedYear >= 18)
     .sort((a, b) => b.tier - a.tier || b.historyScore - a.historyScore);
@@ -1588,10 +1927,7 @@ function evaluateNamedOrders(state, events) {
       key: "orthodox_order",
       title: ord.sectTier2,
       orgType: "복합",
-      memberSectIds: [
-        ...qualifiedSects.slice(0, 9).map((s) => s.id),
-        qualifiedGangs[0].id
-      ]
+      memberSectIds: [...qualifiedSects.slice(0, 9).map((s) => s.id), qualifiedGangs[0].id]
     });
   } else if (qualifiedSects.length >= 5 && (pillarSects >= 1 || qualifiedSects[0].historyScore >= 300)) {
     upsertNamedOrder(state, events, {
@@ -1633,22 +1969,15 @@ function upsertNamedOrder(state, events, { key, title, orgType, memberSectIds })
   const isUpgraded = existing.title !== title;
   const isReviewCycle = year - existing.lastUpdatedYear >= 10;
   const hasExtinctMember = existing.memberSectIds.some((id) => state.sects[id]?.status !== "active");
-
   if (!isUpgraded && !isReviewCycle && !hasExtinctMember) return;
 
   const prevSet = new Set(existing.memberSectIds);
   const changed = isUpgraded || memberSectIds.some((id) => !prevSet.has(id));
-  if (!changed) {
-    existing.lastUpdatedYear = year;
-    return;
-  }
+  if (!changed) { existing.lastUpdatedYear = year; return; }
 
   const prevTitle = existing.title;
   const entered = memberSectIds.filter((id) => !prevSet.has(id)).map((id) => state.sects[id]?.name).filter(Boolean);
-  const exited = existing.memberSectIds
-    .filter((id) => !memberSectIds.includes(id))
-    .map((id) => state.sects[id]?.name)
-    .filter(Boolean);
+  const exited = existing.memberSectIds.filter((id) => !memberSectIds.includes(id)).map((id) => state.sects[id]?.name).filter(Boolean);
 
   existing.title = title;
   existing.orgType = orgType;
@@ -1691,33 +2020,16 @@ function evaluateWorldRankings(state, events) {
   const topSects = getActiveSects(state)
     .sort((a, b) => b.historyScore - a.historyScore)
     .slice(0, 5)
-    .map((s) => ({
-      sectId: s.id,
-      name: s.name,
-      tierName: TIER_NAMES[s.tier] || "초막",
-      historyScore: s.historyScore
-    }));
+    .map((s) => ({ sectId: s.id, name: s.name, tierName: TIER_NAMES[s.tier] || "초막", historyScore: s.historyScore }));
 
   const topArts = Object.values(state.martialArts || {})
-    .filter((a) => a.integrity !== "lost")
+    .filter((a) => a.integrity === "intact")
     .sort((a, b) => b.rankIndex - a.rankIndex || (b.combat?.powerCoef || 0) - (a.combat?.powerCoef || 0))
     .slice(0, 3)
-    .map((a) => ({
-      artId: a.id,
-      name: a.name,
-      realmName: REALM_NAMES[a.rankIndex ?? 0] || "삼류",
-      powerCoef: a.combat?.powerCoef || 1
-    }));
+    .map((a) => ({ artId: a.id, name: a.name, realmName: REALM_NAMES[a.rankIndex ?? 0] || "삼류", powerCoef: a.combat?.powerCoef || 1 }));
 
   if (!Array.isArray(state.world.rankings)) state.world.rankings = [];
-  const record = {
-    id: nextId(state, "rank"),
-    year,
-    topWarriors,
-    topSects,
-    topArts
-  };
-  state.world.rankings.push(record);
+  state.world.rankings.push({ id: nextId(state, "rank"), year, topWarriors, topSects, topArts });
   if (state.world.rankings.length > 25) state.world.rankings.shift();
 
   const w1 = topWarriors[0];
@@ -1728,18 +2040,14 @@ function evaluateWorldRankings(state, events) {
   pushEvent(state, events, {
     type: "world_ranking_published",
     importance: 3,
-    refs: {
-      charIds: [w1.charId],
-      sectIds: [s1.sectId],
-      artIds: a1 ? [a1.artId] : []
-    },
+    refs: { charIds: [w1.charId], sectIds: [s1.sectId], artIds: a1 ? [a1.artId] : [] },
     outcome: { year, topWarrior: w1.name, topSect: s1.name, topArt: a1?.name || null },
     narrative: `${cal} ${year}년 천하방이 반포되었다. 당대 제일 고수는 ${w1.sectName}의 ${w1.name}(${w1.realmName}), 제일 세력은 '${s1.name}'${a1 ? `, 제일 절학은 '${a1.name}'` : ""}(으)로 기록되었다.`
   });
 }
 
 // ---------------------------------------------------------
-// 유틸리티 · 무공 생성 · 제자 충원
+// 유틸리티 · 초기 무공 생성 · NPC 제자 충원(배분·재능·체질 반영)
 // ---------------------------------------------------------
 function buildUniqueSectName(state, founder, profile, regionName, usedNames) {
   const pool = getPool(state);
@@ -1758,99 +2066,72 @@ function buildUniqueSectName(state, founder, profile, regionName, usedNames) {
 function createSignatureArt(state, founder, sectId) {
   const pool = getPool(state);
   const artId = nextId(state, "art");
-  const categories = ["검법", "도법", "장법", "창법", "암기", "심법"];
-  const category = pick(categories);
-  const preset = CATEGORY_MATCHUP_PRESET[category] || { counterTags: [], weakTags: [] };
+  const category = pick(MARTIAL_ART_CATEGORIES);
+  const preset = getCategoryPreset(category);
+  // 1세대 원전 등급: 창안자 경지 - 1 규칙 준수
+  const artRank = Math.max(0, (founder.realm?.rankIndex || 1) - 1);
 
   state.martialArts[artId] = {
     id: artId,
-    name: `${pick(pool.sectPrefixes)}${pick(pool.sectCores)}${category}`,
-    category,
-    rankIndex: Math.max(1, founder.realm.rankIndex),
+    name: `${pick(pool.sectPrefixes)}${pick(pool.sectCores)}${preset.category}`,
+    category: preset.category,
+    styleTag: Math.random() < 0.65 ? preset.defaultStyle : pick(STYLE_TAGS),
+    element: pickElementForCategory(preset.category),
+    rankIndex: artRank,
     integrity: "intact",
     originSectId: sectId,
     creatorId: founder.id,
     createdYear: state.meta.worldYear,
-    evolution: { parentArtId: null, generation: 1, keywords: ["개파", category] },
+    evolution: { parentArtId: null, generation: 1, keywords: ["개파", preset.category], schismDoctrine: null },
     combat: {
-      powerCoef: Number((1.05 + founder.realm.rankIndex * 0.12).toFixed(2)),
-      qiCost: 12,
+      powerCoef: Number((1.04 + artRank * 0.13).toFixed(2)),
+      qiCost: 10 + artRank * 2,
       counterTags: [...preset.counterTags],
       weakTags: [...preset.weakTags]
     },
     lore: {
-      summary: `${fullName(founder)}이(가) 정립한 ${category} 계열 무학.`,
+      summary: `${fullName(founder)}이(가) 정립한 ${preset.category} 계열 무학.`,
       moves: ["초식", "중식", "종식"]
-    }
-  };
-  founder.learnedArts[artId] = { mastery: 75, equipped: true };
-  return artId;
-}
-
-function createEvolvedNpcArt(state, creator, sect, isGenius = false) {
-  const pool = getPool(state);
-  const parentId = sect.ownedArtIds[sect.ownedArtIds.length - 1] || null;
-  const parent = parentId ? state.martialArts[parentId] : null;
-  const category = parent?.category || getPrimaryArtCategory(state, creator);
-  const preset = CATEGORY_MATCHUP_PRESET[category] || { counterTags: [], weakTags: [] };
-  const gen = (parent?.evolution?.generation || 1) + 1;
-
-  const artId = nextId(state, "art");
-  const name = isGenius
-    ? `${pick(pool.sectPrefixes)}${pick(pool.sectCores)}천절${category.slice(0, 1)}결`
-    : `${pick(pool.sectPrefixes)}${pick(pool.sectCores)}절학${category.slice(0, 1)}결`;
-
-  state.martialArts[artId] = {
-    id: artId,
-    name,
-    category,
-    rankIndex: creator.realm.rankIndex,
-    integrity: "intact",
-    originSectId: sect.id,
-    creatorId: creator.id,
-    createdYear: state.meta.worldYear,
-    evolution: {
-      parentArtId: parent?.id || null,
-      generation: gen,
-      keywords: [isGenius ? "천재창안" : REALM_NAMES[creator.realm.rankIndex], category]
     },
-    combat: {
-      powerCoef: Number(clamp((parent?.combat?.powerCoef || 1.15) + (isGenius ? 0.22 : 0.14), 1.1, 2.5).toFixed(2)),
-      qiCost: (parent?.combat?.qiCost || 12) + 4,
-      counterTags: [...preset.counterTags],
-      weakTags: [...preset.weakTags]
-    },
-    lore: {
-      summary: `${sect.name}의 ${isGenius ? "불세출의 천재 " : ""}${fullName(creator)}이(가) ${REALM_NAMES[creator.realm.rankIndex]}의 깨달음으로 완성한 진전 절학.`,
-      moves: ["제1초", "제2초", "절정종식"]
-    }
+    enlightenmentNotes: []
   };
-
-  sect.ownedArtIds.push(artId);
-  creator.learnedArts[artId] = { mastery: isGenius ? 80 : 65, equipped: true };
+  founder.learnedArts[artId] = { mastery: 72, equipped: true, awakened: false };
+  founder.primaryArtId = artId;
   return artId;
 }
 
 function getPrimaryArtCategory(state, char) {
+  if (char.primaryArtId && state.martialArts?.[char.primaryArtId]) {
+    return state.martialArts[char.primaryArtId].category;
+  }
   const artIds = Object.keys(char.learnedArts || {});
-  if (artIds.length === 0) return "심법";
-  return state.martialArts?.[artIds[0]]?.category || "심법";
+  if (artIds.length === 0) return "내가심법";
+  return state.martialArts?.[artIds[0]]?.category || "내가심법";
 }
 
 function spawnDisciplesForSect(state, sect, count) {
   const year = state.meta.worldYear;
   const pool = getPool(state);
 
+  const mentors = getLivingMembers(state, sect.id).filter((m) => typeof m.absGen === "number");
+  const leader = sect.leaderId ? state.characters?.[sect.leaderId] : mentors[0] || null;
+
   for (let i = 0; i < count; i++) {
     const id = nextId(state, "char");
     const familyName =
-      sect.orgType === "세가" && sect.lineage?.surname
-        ? sect.lineage.surname
-        : pick(pool.commonSurnames);
+      sect.orgType === "세가" && sect.lineage?.surname ? sect.lineage.surname : pick(pool.commonSurnames);
     const givenName = pick(pool.givenSyllables) + pick(pool.givenSyllables);
-    const age = 14 + Math.floor(Math.random() * 7);
+    const age = 13 + Math.floor(Math.random() * 6);
 
-    const isGifted = Math.random() < 0.04 + (sect.tier || 0) * 0.015;
+    const mentor = mentors.length > 1 && Math.random() < 0.45 ? pick(mentors) : leader;
+    const absGen = mentor && typeof mentor.absGen === "number" ? mentor.absGen + 1 : 1;
+    const joinOrder = sect.nextJoinOrder || 1;
+    sect.nextJoinOrder = joinOrder + 1;
+
+    const talentGrade = rollTalentGrade({ sectTier: sect.tier || 0, allowCentury: false });
+    const con = rollConstitution({ chance: 0.045 });
+    const isHigh = talentGrade === "prodigy" || talentGrade === "genius";
+    const statBonus = talentGrade === "genius" ? 16 : talentGrade === "prodigy" ? 10 : talentGrade === "gifted" ? 5 : 0;
     const bestArtId = sect.ownedArtIds[sect.ownedArtIds.length - 1] || sect.ownedArtIds[0];
 
     state.characters[id] = {
@@ -1863,25 +2144,33 @@ function spawnDisciplesForSect(state, sect, count) {
       role: "내문제자",
       status: "active",
       recruitType: sect.orgType === "세가" ? "bloodline" : "disciple",
+      absGen,
+      joinOrder,
       loyalty: 82,
-      masterId: sect.leaderId || null,
+      masterId: mentor?.id || null,
       activity: null,
-      talentTier: isGifted ? "prodigy" : "normal",
+      talentGrade,
+      talentTier: isHigh ? "prodigy" : "normal",
+      constitution: con,
+      fortune: 20 + Math.floor(Math.random() * 75),
       ambition: 32 + Math.floor(Math.random() * 64),
       timeline: { birthYear: year - age, joinYear: year, deathYear: null },
       family: { parentIds: [], childrenIds: [] },
-      realm: { rankIndex: 0, exp: Math.floor(Math.random() * 15), bottleneck: false, bottleneckTurns: 0, seclusionBonus: 0 },
+      realm: { rankIndex: 0, exp: Math.floor(Math.random() * 10), bottleneck: false, bottleneckTurns: 0, seclusionBonus: 0, limitBreakCount: 0 },
       stats: {
-        physique: (isGifted ? 62 : 42) + Math.floor(Math.random() * 28),
-        insight: (isGifted ? 74 : 44) + Math.floor(Math.random() * 26),
-        mind: (isGifted ? 62 : 44) + Math.floor(Math.random() * 26),
+        physique: 42 + statBonus + Math.floor(Math.random() * 24),
+        insight: 44 + statBonus + Math.floor(Math.random() * 24),
+        mind: 44 + statBonus + Math.floor(Math.random() * 24),
         hp: 100,
         maxHp: 100
       },
       agingDecay: 0,
       feats: { duelsWon: 0, commissionsDone: 0 },
-      traits: isGifted ? ["기재"] : [],
-      learnedArts: bestArtId ? { [bestArtId]: { mastery: 18, equipped: true } } : {},
+      traits: isHigh ? [getTalentInfo({ talentGrade }).name] : [],
+      learnedArts: bestArtId ? { [bestArtId]: { mastery: 16, equipped: true, awakened: false } } : {},
+      primaryArtId: bestArtId || null,
+      bonds: {},
+      enlightenmentLogs: [],
       mentorLegacyId: null
     };
   }
