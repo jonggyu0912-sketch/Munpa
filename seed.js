@@ -1,23 +1,110 @@
 // seed.js
 
-const INITIAL_REGIONS = {
-  reg_henan:    { name: "하남", x: 54, y: 46, wilderness: 75, talentPool: 70 },
-  reg_shaanxi:  { name: "섬서", x: 40, y: 45, wilderness: 82, talentPool: 65 },
-  reg_shandong: { name: "산동", x: 70, y: 40, wilderness: 78, talentPool: 60 },
-  reg_shanxi:   { name: "산서", x: 52, y: 34, wilderness: 84, talentPool: 58 },
-  reg_hebei:    { name: "하북", x: 62, y: 28, wilderness: 80, talentPool: 62 },
-  reg_anhui:    { name: "안휘", x: 66, y: 56, wilderness: 76, talentPool: 66 },
-  reg_jiangsu:  { name: "강소", x: 76, y: 55, wilderness: 72, talentPool: 72 },
-  reg_zhejiang: { name: "절강", x: 75, y: 66, wilderness: 78, talentPool: 68 },
-  reg_hubei:    { name: "호북", x: 54, y: 60, wilderness: 80, talentPool: 64 },
-  reg_hunan:    { name: "호남", x: 53, y: 72, wilderness: 85, talentPool: 56 },
-  reg_sichuan:  { name: "사천", x: 34, y: 63, wilderness: 92, talentPool: 62 },
-  reg_fujian:   { name: "복건", x: 70, y: 78, wilderness: 88, talentPool: 52 },
-  reg_gansu:    { name: "감숙", x: 26, y: 38, wilderness: 94, talentPool: 50 },
-  reg_xiyu:     { name: "서역", x: 12, y: 32, wilderness: 96, talentPool: 55 }
+const VALID_ORG_TYPES = ["문파", "세가", "방파", "교단"];
+const VALID_ALIGNMENTS = ["정파", "중립", "사파", "마교"];
+const VALID_CATEGORIES = ["검법", "도법", "창법", "장법", "수법", "암기", "보법", "심법"];
+
+const ROLE_BY_ORG = {
+  문파: "장문인",
+  세가: "가주",
+  방파: "방주",
+  교단: "교주"
 };
 
-// 계열별 기본 무공 상성 태그 (1턴 비무부터 상성 계산 활성화)
+// 오프라인 랜덤 생성용 이차원 지명·차원·명칭 풀 (기존 무협 클리셰 배제)
+const ALT_DIMENSION_PRESETS = [
+  {
+    name: "적월무림",
+    concept: "붉은 달빛 아래 고대 검기가 깨어난 荒野(황야)의 무림",
+    calendarName: "적월력",
+    alignmentLabels: { 정파: "성도", 중립: "관조", 사파: "방랑", 마교: "월식" },
+    orgLabels: { 문파: "종문", 세가: "혈족", 방파: "결사", 교단: "교파" }
+  },
+  {
+    name: "창해강호",
+    concept: "끝없는 군도와 해협을 무대로 무인들이 패권을 다투는 해양 무림",
+    calendarName: "창해력",
+    alignmentLabels: { 정파: "조류", 중립: "표류", 사파: "격랑", 마교: "심해" },
+    orgLabels: { 문파: "도장", 세가: "가문", 방파: "선단", 교단: "신전" }
+  },
+  {
+    name: "운해천계",
+    concept: "구름 위 고원과 협곡에 세워진 선협풍의 고원 무림",
+    calendarName: "운기력",
+    alignmentLabels: { 정파: "청명", 중립: "은둔", 사파: "흑풍", 마교: "적야" },
+    orgLabels: { 문파: "선종", 세가: "벌족", 방파: "연맹", 교단: "마전" }
+  },
+  {
+    name: "현철대륙",
+    concept: "기이한 병기와 내공 단련이 극에 달한 전란의 이차원 무림",
+    calendarName: "현철력",
+    alignmentLabels: { 정파: "질서", 중립: "실리", 사파: "패도", 마교: "혼돈" },
+    orgLabels: { 문파: "학파", 세가: "명가", 방파: "상단", 교단: "성교" }
+  }
+];
+
+const ALT_ORDER_PRESETS = [
+  { clanTier1: "삼대혈족", clanTier2: "오대벌족", clanElevationSuffix: "벌족", sectTier1: "오대종문", sectTier2: "팔황일각" },
+  { clanTier1: "삼대명가", clanTier2: "육대성씨", clanElevationSuffix: "명가", sectTier1: "사대도장", sectTier2: "구천일련" },
+  { clanTier1: "삼대가주", clanTier2: "오대군벌", clanElevationSuffix: "군벌", sectTier1: "오대학파", sectTier2: "칠성삼맹" }
+];
+
+const ALT_CRISIS_PRESETS = [
+  {
+    demonicRiseTitle: "심연교단 봉기",
+    demonicCultName: "흑월신전",
+    demonicBossFamily: "묵",
+    demonicBossGiven: "천야",
+    demonicBossTitle: "흑월주",
+    demonicArtName: "월식단혼도",
+    allianceName: "중주연합",
+    factionWarTitle: "양극패권전",
+    orthodoxLeagueName: "성도동맹",
+    unorthodoxLeagueName: "격랑패련"
+  },
+  {
+    demonicRiseTitle: "적성대란",
+    demonicCultName: "적성마전",
+    demonicBossFamily: "설",
+    demonicBossGiven: "무영",
+    demonicBossTitle: "적성군",
+    demonicArtName: "성화멸절장",
+    allianceName: "천하수호맹",
+    factionWarTitle: "질서혼돈전",
+    orthodoxLeagueName: "청명연맹",
+    unorthodoxLeagueName: "흑풍결사"
+  }
+];
+
+const REGION_SLOTS = [
+  { id: "reg_01", x: 52, y: 46 }, { id: "reg_02", x: 38, y: 44 },
+  { id: "reg_03", x: 68, y: 40 }, { id: "reg_04", x: 50, y: 31 },
+  { id: "reg_05", x: 63, y: 24 }, { id: "reg_06", x: 65, y: 56 },
+  { id: "reg_07", x: 78, y: 54 }, { id: "reg_08", x: 75, y: 69 },
+  { id: "reg_09", x: 53, y: 61 }, { id: "reg_10", x: 52, y: 76 },
+  { id: "reg_11", x: 33, y: 64 }, { id: "reg_12", x: 68, y: 81 },
+  { id: "reg_13", x: 24, y: 38 }, { id: "reg_14", x: 14, y: 28 }
+];
+
+const ALT_REGION_NAMES = [
+  "중주원", "적사령", "청옥협", "은하벌", "창해안", "운무곡", "현철령",
+  "벽람주", "낙성원", "빙하곡", "금강평", "흑수만", "적송림", "황혼령",
+  "자운봉", "백로도", "심연협", "고월평", "뇌전산", "비취만"
+];
+
+const ALT_NAMING_POOL = {
+  clanSurnames: ["단", "설", "묵", "연", "구", "곽", "엄", "변", "추", "봉", "하", "위", "노", "민"],
+  commonSurnames: ["진", "소", "여", "우", "기", "도", "윤", "서", "임", "한", "조", "백", "현", "운"],
+  givenSyllables: ["랑", "설", "현", "묵", "연", "청", "벽", "휘", "진", "령", "광", "운", "율", "하", "결", "담"],
+  sectPrefixes: ["적", "벽", "창", "은", "흑", "낙", "성", "월", "운", "빙", "금", "현", "태", "자"],
+  sectCores: ["월", "해", "성", "연", "림", "봉", "협", "원", "강", "곡", "설", "야", "명", "뢰"]
+};
+
+const TRAIT_POOL = [
+  "강직함", "고고함", "지략가", "실리주의", "쾌검선호", "내공중시",
+  "유강겸제", "냉혹함", "호탕함", "신중함", "의협심", "집념", "자유분방", "은둔성향"
+];
+
 const CATEGORY_MATCHUP_PRESET = {
   검법: { counterTags: ["중병기", "장법"], weakTags: ["호신강기", "암기"] },
   도법: { counterTags: ["호신강기", "검법"], weakTags: ["보법", "쾌검"] },
@@ -29,42 +116,26 @@ const CATEGORY_MATCHUP_PRESET = {
   심법: { counterTags: ["음공", "암기"], weakTags: ["중병기", "도법"] }
 };
 
-// 강호력 1년 기준 무소속 1세대 무인 15명 시드 (100년 일류 제한 준수)
-const FIRST_GEN_WANDERERS = [
-  // 산중은사 (6명 -> 향후 정통 문파 후보)
-  { familyName: "현", givenName: "공", origin: "산중은사", age: 36, rankIndex: 2, ambition: 78, stats: [68, 76, 82], traits: ["불살계", "권법집착"], art: { name: "나한기초권", category: "장법" } },
-  { familyName: "청", givenName: "허", origin: "산중은사", age: 34, rankIndex: 2, ambition: 76, stats: [62, 80, 79], traits: ["도교수행", "유강겸제"], art: { name: "태극초식검", category: "검법" } },
-  { familyName: "매", givenName: "연", origin: "산중은사", age: 29, rankIndex: 2, ambition: 82, stats: [66, 78, 72], traits: ["쾌검선호", "고고함"], art: { name: "설매검결", category: "검법" } },
-  { familyName: "백", givenName: "운", origin: "산중은사", age: 31, rankIndex: 1, ambition: 75, stats: [64, 74, 76], traits: ["절제", "수성지향"], art: { name: "운무검식", category: "검법" } },
-  { familyName: "소", givenName: "청", origin: "산중은사", age: 25, rankIndex: 1, ambition: 74, stats: [60, 77, 75], traits: ["신중함", "내공중시"], art: null },
-  { familyName: "진", givenName: "무", origin: "산중은사", age: 27, rankIndex: 2, ambition: 80, stats: [74, 69, 71], traits: ["강직함", "중검선호"], art: { name: "산악중검", category: "검법" } },
-
-  // 지방호족 (5명 -> 향후 세가 후보)
-  { familyName: "남궁", givenName: "현", origin: "지방호족", age: 32, rankIndex: 2, ambition: 86, stats: [75, 72, 68], traits: ["가문중시", "패도검"], art: { name: "창공패검", category: "검법" } },
-  { familyName: "당", givenName: "독", origin: "지방호족", age: 30, rankIndex: 2, ambition: 84, stats: [58, 82, 66], traits: ["실리주의", "암기정통"], art: { name: "비화수법", category: "암기" } },
-  { familyName: "모용", givenName: "혁", origin: "지방호족", age: 28, rankIndex: 2, ambition: 85, stats: [70, 75, 65], traits: ["명예욕", "연환도"], art: { name: "연환패도", category: "도법" } },
-  { familyName: "제갈", givenName: "명", origin: "지방호족", age: 33, rankIndex: 1, ambition: 79, stats: [52, 85, 78], traits: ["지략가", "진법연구"], art: { name: "팔괘심법", category: "심법" } },
-  { familyName: "팽", givenName: "강", origin: "지방호족", age: 26, rankIndex: 2, ambition: 81, stats: [84, 60, 64], traits: ["호탕함", "중병기"], art: { name: "오호단문도", category: "도법" } },
-
-  // 상단녹림 (2명 -> 향후 방파 후보)
-  { familyName: "홍", givenName: "칠", origin: "상단녹림", age: 35, rankIndex: 2, ambition: 80, stats: [78, 70, 74], traits: ["의협심", "정보수집"], art: { name: "타구봉초식", category: "창법" } },
-  { familyName: "장", givenName: "표", origin: "상단녹림", age: 31, rankIndex: 1, ambition: 77, stats: [76, 65, 62], traits: ["재물욕", "호위전문"], art: { name: "철산장법", category: "장법" } },
-
-  // 이단구도 (2명 -> 향후 마교/교단 후보)
-  { familyName: "혈", givenName: "랑", origin: "이단구도", age: 37, rankIndex: 2, ambition: 92, stats: [82, 76, 58], traits: ["극단주의", "혈기수련"], art: { name: "혈마초식도", category: "도법" } },
-  { familyName: "천", givenName: "음", origin: "이단구도", age: 24, rankIndex: 1, ambition: 88, stats: [66, 82, 60], traits: ["냉혹함", "음공선호"], art: null }
-];
-
-const ROLE_BY_ORG = {
-  문파: "장문인",
-  세가: "가주",
-  방파: "방주",
-  교단: "교주"
-};
-
 function nextId(state, prefix) {
   state.meta.seq += 1;
   return `${prefix}_${String(state.meta.seq).padStart(4, "0")}`;
+}
+
+function pick(arr) {
+  return arr[Math.floor(Math.random() * arr.length)];
+}
+
+function shuffle(arr) {
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+function randInt(min, max) {
+  return min + Math.floor(Math.random() * (max - min + 1));
 }
 
 function getPresetTags(category) {
@@ -72,17 +143,29 @@ function getPresetTags(category) {
   return { counterTags: [...p.counterTags], weakTags: [...p.weakTags] };
 }
 
+function randomGivenName(syllables) {
+  const s1 = pick(syllables);
+  const s2 = pick(syllables);
+  return Math.random() < 0.2 ? s1 : `${s1}${s2}`;
+}
+
+function buildRandomSectName(orgType, familyName, pool) {
+  const pre = pick(pool.sectPrefixes);
+  const core = pick(pool.sectCores);
+  if (orgType === "세가") return `${familyName}${pick(["장", "원", "가"])}`;
+  if (orgType === "방파") return `${pre}${core}${pick(["방", "련", "회"])}`;
+  if (orgType === "교단") return `${pre}${core}${pick(["교", "전", "궁"])}`;
+  return `${pre}${core}${pick(["문", "종", "각"])}`;
+}
+
+// =========================================================
+// 1. 강호력 1년 이차원 무림 초기 상태 생성 (매번 100% 랜덤)
+// =========================================================
 export function createInitialState(options = {}) {
-  const {
-    sectName = "청운초막",
-    orgType = "문파",
-    alignment = "정파",
-    regionId = "reg_henan",
-    founderFamilyName = "이",
-    founderGivenName = "청운",
-    starterArtName = "청운기초검법",
-    starterArtCategory = "검법"
-  } = options;
+  const dim = structuredClone(pick(ALT_DIMENSION_PRESETS));
+  const orderTemplates = { ...pick(ALT_ORDER_PRESETS) };
+  const crisisTemplates = { ...pick(ALT_CRISIS_PRESETS) };
+  const namingPool = structuredClone(ALT_NAMING_POOL);
 
   const state = {
     meta: {
@@ -95,6 +178,10 @@ export function createInitialState(options = {}) {
       playerSectId: null
     },
     world: {
+      dimension: dim,
+      orderTemplates,
+      crisisTemplates,
+      namingPool,
       era: {
         index: 0,
         name: "무림태동기",
@@ -121,23 +208,40 @@ export function createInitialState(options = {}) {
     chronicle: []
   };
 
-  // 1. 중원·변방 거점 14곳 초기화 (모두 미점유 백지 상태)
-  for (const [id, r] of Object.entries(INITIAL_REGIONS)) {
-    state.world.regions[id] = {
-      name: r.name,
-      x: r.x,
-      y: r.y,
+  // 1) 이차원 14개 거점 랜덤 생성
+  const pickedRegionNames = shuffle(ALT_REGION_NAMES).slice(0, REGION_SLOTS.length);
+  REGION_SLOTS.forEach((slot, idx) => {
+    state.world.regions[slot.id] = {
+      name: pickedRegionNames[idx],
+      x: Math.max(10, Math.min(90, slot.x + randInt(-3, 3))),
+      y: Math.max(14, Math.min(86, slot.y + randInt(-3, 3))),
       controllerSectId: null,
-      wilderness: r.wilderness,
-      talentPool: r.talentPool
+      wilderness: randInt(72, 95),
+      talentPool: randInt(52, 74)
     };
-  }
+  });
 
-  // 2. 플레이어 초기 문파 · 장문인 · 기초 비급 · 초기 입문 제자 2명 생성
+  // 2) 플레이어 문파 · 개파조사 · 기초 비급 · 초기 제자 2명 완전 랜덤 결정
+  const orgType = VALID_ORG_TYPES.includes(options.orgType) ? options.orgType : pick(VALID_ORG_TYPES);
+  const alignment = VALID_ALIGNMENTS.includes(options.alignment) ? options.alignment : pick(VALID_ALIGNMENTS);
+  const startRegionId = state.world.regions[options.regionId] ? options.regionId : pick(Object.keys(state.world.regions));
+
+  const founderFamilyName =
+    options.founderFamilyName?.trim() ||
+    pick(orgType === "세가" ? namingPool.clanSurnames : namingPool.commonSurnames);
+  const founderGivenName = options.founderGivenName?.trim() || randomGivenName(namingPool.givenSyllables);
+  const sectName = options.sectName?.trim() || buildRandomSectName(orgType, founderFamilyName, namingPool);
+
+  const starterArtCategory = VALID_CATEGORIES.includes(options.starterArtCategory)
+    ? options.starterArtCategory
+    : pick(VALID_CATEGORIES);
+  const starterArtName =
+    options.starterArtName?.trim() ||
+    `${pick(namingPool.sectPrefixes)}${pick(namingPool.sectCores)}${starterArtCategory}`;
+
   const playerSectId = nextId(state, "sect");
   const founderId = nextId(state, "char");
   const starterArtId = nextId(state, "art");
-  const startRegion = state.world.regions[regionId] ? regionId : "reg_henan";
   const starterTags = getPresetTags(starterArtCategory);
 
   state.meta.playerSectId = playerSectId;
@@ -158,8 +262,8 @@ export function createInitialState(options = {}) {
       weakTags: starterTags.weakTags
     },
     lore: {
-      summary: `${founderFamilyName}${founderGivenName}이(가) 개파를 위해 정립한 입문 절학.`,
-      moves: ["기초초식", "연환중식", "마무리종식"]
+      summary: `${founderFamilyName}${founderGivenName}이(가) 이차원 ${dim.name}에서 개파를 위해 정립한 입문 무학.`,
+      moves: [`${pick(namingPool.sectCores)}기초식`, "연환변식", "파공종식"]
     }
   };
 
@@ -171,7 +275,7 @@ export function createInitialState(options = {}) {
     tier: 0,
     status: "active",
     isPlayer: true,
-    regionId: startRegion,
+    regionId: startRegionId,
     foundedYear: 1,
     extinctYear: null,
     lineage: {
@@ -190,21 +294,13 @@ export function createInitialState(options = {}) {
     historyScore: 30,
     leaderId: founderId,
     aiProfile: "플레이어",
-    resources: {
-      silver: 500,
-      elixirs: 5,
-      reputation: 20
-    },
-    facilities: {
-      trainingGround: 1,
-      library: 1,
-      apothecary: 0,
-      escortAgency: 0
-    },
+    resources: { silver: 500, elixirs: 5, reputation: 20 },
+    facilities: { trainingGround: 1, library: 1, apothecary: 0, escortAgency: 0 },
     ownedArtIds: [starterArtId],
     relations: {}
   };
 
+  const founderTraits = shuffle(TRAIT_POOL).slice(0, 2);
   state.characters[founderId] = {
     id: founderId,
     familyName: founderFamilyName,
@@ -215,41 +311,50 @@ export function createInitialState(options = {}) {
     role: ROLE_BY_ORG[orgType] || "장문인",
     status: "active",
     talentTier: "normal",
-    ambition: 85,
-    timeline: { birthYear: -25, joinYear: 1, deathYear: null },
+    ambition: randInt(76, 92),
+    timeline: { birthYear: 1 - randInt(24, 32), joinYear: 1, deathYear: null },
     family: { parentIds: [], childrenIds: [] },
     realm: { rankIndex: 2, exp: 20, bottleneck: false },
-    stats: { physique: 70, insight: 75, mind: 74, hp: 100, maxHp: 100 },
-    traits: ["개파조사", "선구자"],
+    stats: {
+      physique: randInt(64, 78),
+      insight: randInt(68, 82),
+      mind: randInt(66, 80),
+      hp: 100,
+      maxHp: 100
+    },
+    traits: ["개파조사", ...founderTraits],
     learnedArts: {
       [starterArtId]: { mastery: 80, equipped: true }
     },
     mentorLegacyId: null
   };
 
-  const starterDisciples = [
-    { familyName: "김", givenName: "도현", age: 17, stats: [62, 68, 65], traits: ["성실함"] },
-    { familyName: "서", givenName: "연화", age: 16, stats: [56, 74, 70], traits: ["총명함"] }
-  ];
-
-  for (const d of starterDisciples) {
-    const charId = nextId(state, "char");
-    state.characters[charId] = {
-      id: charId,
-      familyName: d.familyName,
-      givenName: d.givenName,
+  // 초기 입문 제자 2명 랜덤 생성
+  for (let i = 0; i < 2; i++) {
+    const dId = nextId(state, "char");
+    const fam = orgType === "세가" ? founderFamilyName : pick(namingPool.commonSurnames);
+    state.characters[dId] = {
+      id: dId,
+      familyName: fam,
+      givenName: randomGivenName(namingPool.givenSyllables),
       title: null,
       sectId: playerSectId,
       origin: "초기입문",
       role: "내문제자",
       status: "active",
       talentTier: "normal",
-      ambition: 55,
-      timeline: { birthYear: 1 - d.age, joinYear: 1, deathYear: null },
+      ambition: randInt(40, 68),
+      timeline: { birthYear: 1 - randInt(15, 19), joinYear: 1, deathYear: null },
       family: { parentIds: [], childrenIds: [] },
-      realm: { rankIndex: 0, exp: 15, bottleneck: false },
-      stats: { physique: d.stats[0], insight: d.stats[1], mind: d.stats[2], hp: 100, maxHp: 100 },
-      traits: d.traits,
+      realm: { rankIndex: 0, exp: randInt(10, 25), bottleneck: false },
+      stats: {
+        physique: randInt(52, 68),
+        insight: randInt(58, 76),
+        mind: randInt(56, 74),
+        hp: 100,
+        maxHp: 100
+      },
+      traits: [pick(TRAIT_POOL)],
       learnedArts: {
         [starterArtId]: { mastery: 20, equipped: true }
       },
@@ -257,65 +362,86 @@ export function createInitialState(options = {}) {
     };
   }
 
-  // 3. 무소속 1세대 무인 15명 생성
-  for (const w of FIRST_GEN_WANDERERS) {
+  // 3) 1세대 무소속 무인 15명 완전 랜덤 생성 (생태계 비율 6/5/2/2 유지)
+  const originSlots = [
+    "산중은사", "산중은사", "산중은사", "산중은사", "산중은사", "산중은사",
+    "지방호족", "지방호족", "지방호족", "지방호족", "지방호족",
+    "상단녹림", "상단녹림",
+    "이단구도", "이단구도"
+  ];
+  const clanSurnamesShuffled = shuffle(
+    namingPool.clanSurnames.filter((s) => s !== founderFamilyName)
+  );
+  let clanIdx = 0;
+
+  for (let i = 0; i < originSlots.length; i++) {
+    const origin = originSlots[i];
     const charId = nextId(state, "char");
+    const familyName =
+      origin === "지방호족"
+        ? clanSurnamesShuffled[clanIdx++ % clanSurnamesShuffled.length]
+        : pick(namingPool.commonSurnames);
+    const givenName = randomGivenName(namingPool.givenSyllables);
+    const rankIndex = Math.random() < 0.65 ? 2 : 1; // 100년 일류 제한 준수
+    const age = randInt(23, 37);
     const learnedArts = {};
 
-    if (w.art) {
+    if (rankIndex === 2 || Math.random() < 0.6) {
       const artId = nextId(state, "art");
-      const tags = getPresetTags(w.art.category);
+      const cat = pick(VALID_CATEGORIES);
+      const tags = getPresetTags(cat);
       state.martialArts[artId] = {
         id: artId,
-        name: w.art.name,
-        category: w.art.category,
-        rankIndex: w.rankIndex,
+        name: `${pick(namingPool.sectPrefixes)}${pick(namingPool.sectCores)}${cat}`,
+        category: cat,
+        rankIndex,
         originSectId: null,
         creatorId: charId,
         createdYear: 1,
-        evolution: { parentArtId: null, generation: 1, keywords: ["재야", w.art.category] },
+        evolution: { parentArtId: null, generation: 1, keywords: ["재야", cat] },
         combat: {
-          powerCoef: Number((1 + w.rankIndex * 0.12).toFixed(2)),
+          powerCoef: Number((1 + rankIndex * 0.12).toFixed(2)),
           qiCost: 12,
           counterTags: tags.counterTags,
           weakTags: tags.weakTags
         },
         lore: {
-          summary: `${w.familyName}${w.givenName}이(가) 강호 유람 중 스스로 터득한 무공.`,
+          summary: `${familyName}${givenName}이(가) ${dim.name}을(를) 유람하며 스스로 정립한 독자 무학.`,
           moves: ["제1초", "제2초", "제3초"]
         }
       };
-      learnedArts[artId] = { mastery: 75, equipped: true };
+      learnedArts[artId] = { mastery: randInt(68, 82), equipped: true };
     }
 
     state.characters[charId] = {
       id: charId,
-      familyName: w.familyName,
-      givenName: w.givenName,
+      familyName,
+      givenName,
       title: null,
       sectId: null,
-      origin: w.origin,
+      origin,
       role: "무소속",
       status: "active",
       talentTier: "normal",
-      ambition: w.ambition,
-      timeline: { birthYear: 1 - w.age, joinYear: null, deathYear: null },
+      ambition: randInt(72, 94),
+      timeline: { birthYear: 1 - age, joinYear: null, deathYear: null },
       family: { parentIds: [], childrenIds: [] },
-      realm: { rankIndex: w.rankIndex, exp: 35, bottleneck: false },
+      realm: { rankIndex, exp: randInt(20, 45), bottleneck: false },
       stats: {
-        physique: w.stats[0],
-        insight: w.stats[1],
-        mind: w.stats[2],
+        physique: randInt(56, 84),
+        insight: randInt(60, 85),
+        mind: randInt(56, 82),
         hp: 100,
         maxHp: 100
       },
-      traits: w.traits,
+      traits: shuffle(TRAIT_POOL).slice(0, 2),
       learnedArts,
       mentorLegacyId: null
     };
   }
 
-  // 4. 강호력 1년 개막 연대기 기록
+  // 4) 개막 연대기 기록
+  const regName = state.world.regions[startRegionId].name;
   state.chronicle.push({
     id: nextId(state, "log_1_1"),
     year: 1,
@@ -324,9 +450,182 @@ export function createInitialState(options = {}) {
     type: "world_start",
     importance: 3,
     refs: { sectIds: [playerSectId], charIds: [founderId], artIds: [starterArtId] },
-    outcome: { regionId: startRegion },
-    narrative: `강호력 1년 봄, 아직 이름난 문파도 세가도 없는 태동의 중원에서 ${founderFamilyName}${founderGivenName}이(가) ${state.world.regions[startRegion].name}에 '${sectName}'의 기틀을 세웠다.`
+    outcome: { regionId: startRegionId, dimensionName: dim.name },
+    narrative: `${dim.calendarName} 1년 봄, '${dim.name}'(${dim.concept})의 태동기. ${regName}에서 ${founderFamilyName}${founderGivenName}이(가) '${sectName}'의 기틀을 세웠다.`
   });
+
+  return state;
+}
+
+// =========================================================
+// 2. Gemini API가 창조한 이차원 청사진을 초기 상태에 안전 반영
+// =========================================================
+function cleanStr(val, fallback, maxLen = 18) {
+  const s = String(val ?? "").trim();
+  return s.length >= 1 && s.length <= maxLen ? s : fallback;
+}
+
+function cleanArray(arr, fallback, minLen = 4, maxLen = 16) {
+  if (!Array.isArray(arr)) return fallback;
+  const cleaned = arr.map((x) => String(x || "").trim()).filter((x) => x.length >= 1 && x.length <= 6);
+  return cleaned.length >= minLen ? cleaned.slice(0, maxLen) : fallback;
+}
+
+export function applyWorldBlueprint(state, bp) {
+  if (!bp || typeof bp !== "object") return state;
+
+  // 1) 차원 정보 (명칭 · 컨셉 · 연호 · 성향/조직 고유 라벨)
+  if (bp.dimension && typeof bp.dimension === "object") {
+    const d = state.world.dimension;
+    d.name = cleanStr(bp.dimension.name, d.name, 20);
+    d.concept = cleanStr(bp.dimension.concept, d.concept, 80);
+    d.calendarName = cleanStr(bp.dimension.calendarName, d.calendarName, 10);
+
+    if (bp.dimension.alignmentLabels && typeof bp.dimension.alignmentLabels === "object") {
+      for (const k of VALID_ALIGNMENTS) {
+        d.alignmentLabels[k] = cleanStr(bp.dimension.alignmentLabels[k], d.alignmentLabels[k], 8);
+      }
+    }
+    if (bp.dimension.orgLabels && typeof bp.dimension.orgLabels === "object") {
+      for (const k of VALID_ORG_TYPES) {
+        d.orgLabels[k] = cleanStr(bp.dimension.orgLabels[k], d.orgLabels[k], 8);
+      }
+    }
+  }
+
+  // 2) 동적 천하 호칭 템플릿 · 위기 템플릿 · 차원 작명 풀
+  if (bp.orderTemplates && typeof bp.orderTemplates === "object") {
+    const o = state.world.orderTemplates;
+    o.clanTier1 = cleanStr(bp.orderTemplates.clanTier1, o.clanTier1, 12);
+    o.clanTier2 = cleanStr(bp.orderTemplates.clanTier2, o.clanTier2, 12);
+    o.clanElevationSuffix = cleanStr(bp.orderTemplates.clanElevationSuffix, o.clanElevationSuffix, 6);
+    o.sectTier1 = cleanStr(bp.orderTemplates.sectTier1, o.sectTier1, 12);
+    o.sectTier2 = cleanStr(bp.orderTemplates.sectTier2, o.sectTier2, 12);
+  }
+
+  if (bp.crisisTemplates && typeof bp.crisisTemplates === "object") {
+    const c = state.world.crisisTemplates;
+    for (const key of Object.keys(c)) {
+      c[key] = cleanStr(bp.crisisTemplates[key], c[key], 18);
+    }
+  }
+
+  if (bp.namingPool && typeof bp.namingPool === "object") {
+    const n = state.world.namingPool;
+    n.clanSurnames = cleanArray(bp.namingPool.clanSurnames, n.clanSurnames, 6, 16);
+    n.commonSurnames = cleanArray(bp.namingPool.commonSurnames, n.commonSurnames, 6, 16);
+    n.givenSyllables = cleanArray(bp.namingPool.givenSyllables, n.givenSyllables, 8, 20);
+    n.sectPrefixes = cleanArray(bp.namingPool.sectPrefixes, n.sectPrefixes, 6, 16);
+    n.sectCores = cleanArray(bp.namingPool.sectCores, n.sectCores, 6, 16);
+  }
+
+  // 3) 14개 거점 지명 덮어쓰기
+  if (Array.isArray(bp.regions) && bp.regions.length > 0) {
+    const regKeys = Object.keys(state.world.regions);
+    const usedRegNames = new Set();
+    regKeys.forEach((k, idx) => {
+      const candidate = cleanStr(bp.regions[idx], state.world.regions[k].name, 8);
+      if (!usedRegNames.has(candidate)) {
+        state.world.regions[k].name = candidate;
+        usedRegNames.add(candidate);
+      }
+    });
+  }
+
+  // 4) 플레이어 문파 · 개파조사 · 기초 무공 · 초기 제자 2명 반영
+  const pSect = state.sects[state.meta.playerSectId];
+  const founder = pSect?.leaderId ? state.characters[pSect.leaderId] : null;
+  const starterArt = pSect?.ownedArtIds?.[0] ? state.martialArts[pSect.ownedArtIds[0]] : null;
+  const disciples = Object.values(state.characters).filter(
+    (c) => c.sectId === pSect?.id && c.id !== founder?.id
+  );
+
+  if (bp.playerSect && pSect) {
+    const ps = bp.playerSect;
+    if (VALID_ORG_TYPES.includes(ps.orgType)) pSect.orgType = ps.orgType;
+    if (VALID_ALIGNMENTS.includes(ps.alignment)) pSect.alignment = ps.alignment;
+    pSect.name = cleanStr(ps.name, pSect.name, 14);
+
+    if (founder && ps.founder) {
+      founder.familyName = cleanStr(ps.founder.familyName, founder.familyName, 4);
+      founder.givenName = cleanStr(ps.founder.givenName, founder.givenName, 4);
+      founder.role = ROLE_BY_ORG[pSect.orgType] || "장문인";
+      if (Array.isArray(ps.founder.traits) && ps.founder.traits.length > 0) {
+        founder.traits = ["개파조사", ...ps.founder.traits.map((t) => cleanStr(t, "", 10)).filter(Boolean).slice(0, 2)];
+      }
+    }
+
+    pSect.lineage.surname = pSect.orgType === "세가" && founder ? founder.familyName : null;
+
+    if (starterArt && ps.starterArt) {
+      const sa = ps.starterArt;
+      starterArt.name = cleanStr(sa.name, starterArt.name, 14);
+      if (VALID_CATEGORIES.includes(sa.category)) {
+        starterArt.category = sa.category;
+        const tags = getPresetTags(sa.category);
+        starterArt.combat.counterTags = tags.counterTags;
+        starterArt.combat.weakTags = tags.weakTags;
+        starterArt.evolution.keywords = ["개파", sa.category];
+      }
+      if (sa.summary) starterArt.lore.summary = cleanStr(sa.summary, starterArt.lore.summary, 120);
+      if (Array.isArray(sa.moves) && sa.moves.length >= 2) {
+        starterArt.lore.moves = sa.moves.map((m) => cleanStr(m, "", 12)).filter(Boolean).slice(0, 4);
+      }
+    }
+
+    if (Array.isArray(ps.disciples)) {
+      disciples.forEach((d, idx) => {
+        const src = ps.disciples[idx];
+        if (!src) return;
+        d.familyName = pSect.orgType === "세가" && founder
+          ? founder.familyName
+          : cleanStr(src.familyName, d.familyName, 4);
+        d.givenName = cleanStr(src.givenName, d.givenName, 4);
+        if (Array.isArray(src.traits) && src.traits.length > 0) {
+          d.traits = src.traits.map((t) => cleanStr(t, "", 10)).filter(Boolean).slice(0, 2);
+        }
+      });
+    }
+  }
+
+  // 5) 1세대 무소속 무인 15명 반영
+  if (Array.isArray(bp.wanderers)) {
+    const wanderers = Object.values(state.characters).filter((c) => c.sectId === null);
+    wanderers.forEach((w, idx) => {
+      const src = bp.wanderers[idx];
+      if (!src) return;
+      w.familyName = cleanStr(src.familyName, w.familyName, 4);
+      w.givenName = cleanStr(src.givenName, w.givenName, 4);
+      if (Array.isArray(src.traits) && src.traits.length > 0) {
+        w.traits = src.traits.map((t) => cleanStr(t, "", 10)).filter(Boolean).slice(0, 2);
+      }
+
+      const artId = Object.keys(w.learnedArts || {})[0];
+      const art = artId ? state.martialArts[artId] : null;
+      if (art) {
+        art.name = cleanStr(src.artName, art.name, 14);
+        if (VALID_CATEGORIES.includes(src.artCategory)) {
+          art.category = src.artCategory;
+          const tags = getPresetTags(src.artCategory);
+          art.combat.counterTags = tags.counterTags;
+          art.combat.weakTags = tags.weakTags;
+        }
+        if (src.artSummary) {
+          art.lore.summary = cleanStr(src.artSummary, art.lore.summary, 110);
+        }
+      }
+    });
+  }
+
+  // 6) 개막 연대기 첫 줄을 이차원 서사로 갱신
+  if (state.chronicle?.[0] && pSect && founder) {
+    const dim = state.world.dimension;
+    const regName = state.world.regions[pSect.regionId]?.name || "중주";
+    state.chronicle[0].outcome.dimensionName = dim.name;
+    state.chronicle[0].narrative =
+      cleanStr(bp.openingNarrative, "", 220) ||
+      `${dim.calendarName} 1년 봄, '${dim.name}'(${dim.concept})의 여명기. ${regName}에서 ${founder.familyName}${founder.givenName}이(가) '${pSect.name}'의 깃발을 올리며 새로운 무림사가 시작되었다.`;
+  }
 
   return state;
 }
