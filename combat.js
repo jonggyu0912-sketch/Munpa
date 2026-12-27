@@ -3,6 +3,8 @@ import {
   REALM_NAMES,
   STYLE_COUNTERS,
   FORBIDDEN_ART_TYPES,
+  getAlignmentRule,
+  syncSectLeaderVacancy,
   getRealmQualitativeStage,
   getArtSlotRole,
   isCenturyGeniusChar,
@@ -18,14 +20,9 @@ import { generateJianghuTitle } from "./naming.js";
 export { REALM_NAMES };
 
 const SEASONS = ["", "봄", "여름", "가을", "겨울"];
-
-// 경지별 기본 전투력 (삼류 ~ 자연경)
 const BASE_REALM_POWER = [75, 135, 225, 360, 540, 790, 1120, 1650];
-
-// 재설계된 경지 돌파 명성 보상 (하위 경지 명성 뻥튀기 억제 · 절정 이상부터 본격 상승)
 const BREAKTHROUGH_REP_REWARD = [0, 2, 6, 30, 65, 130, 220, 340];
 
-// 경지별 돌파 필수 선행 조건
 const BREAKTHROUGH_PREREQS = {
   1: { minMastery: 45, minInsight: 0,  needEvolvedOrLegacy: false, needLegacy: false },
   2: { minMastery: 70, minInsight: 0,  needEvolvedOrLegacy: false, needLegacy: false },
@@ -95,8 +92,63 @@ function syncHistoryScore(state, sect) {
 }
 
 // =========================================================
-// 1. 장착 무공 · 주력 무공 · 원류 추적 · 내외합일 · 사형제 합격진 · 개인 신병
+// 1. 후기지수(제자) 출전 자격 판정 · 장착 무공 · 합격진 · 개인 신병
 // =========================================================
+export function getJuniorEligibleMembers(state, sectId) {
+  const sect = state.sects?.[sectId];
+  const allActive = Object.values(state.characters || {}).filter(
+    (c) => c.sectId === sectId && c.status === "active" && !c.crippled
+  );
+  if (!sect || allActive.length === 0) {
+    return { members: [], fallbackUsed: false, excludedCount: 0 };
+  }
+
+  const leader = sect.leaderId ? state.characters?.[sect.leaderId] : null;
+  let baseGen = 0;
+  if (leader && typeof leader.absGen === "number") {
+    baseGen = leader.absGen;
+  } else {
+    const gens = allActive.map((c) => c.absGen).filter((g) => typeof g === "number");
+    baseGen = gens.length ? Math.min(...gens) : 0;
+  }
+
+  const positionHolderIds = new Set(Object.values(sect.positions || {}).filter(Boolean));
+
+  // 수장 · 장로 배분(absGen <= baseGen) · 4대 보직 장로 · 객경장로 제외 = 후기지수(일대·이대·삼대 제자)
+  const strictJuniors = allActive.filter((c) => {
+    if (c.id === sect.leaderId) return false;
+    if (positionHolderIds.has(c.id)) return false;
+    if (c.role === "객경장로" || c.role === "태상장로" || c.role === "장로") return false;
+    if (typeof c.absGen === "number" && c.absGen <= baseGen) return false;
+    return true;
+  });
+
+  if (strictJuniors.length > 0) {
+    return {
+      members: strictJuniors,
+      fallbackUsed: false,
+      excludedCount: allActive.length - strictJuniors.length
+    };
+  }
+
+  // 제자층이 얇아 보직 장로만 남은 경우: 수장만 제외한 인원으로 1차 완화
+  const nonLeader = allActive.filter((c) => c.id !== sect.leaderId);
+  if (nonLeader.length > 0) {
+    return {
+      members: nonLeader,
+      fallbackUsed: true,
+      excludedCount: allActive.length - nonLeader.length
+    };
+  }
+
+  // 초창기 1인 문파 등 제자가 전무한 경우만 예외적으로 수장 출전 허용
+  return {
+    members: allActive,
+    fallbackUsed: true,
+    excludedCount: 0
+  };
+}
+
 export function getEquippedArtEntries(state, char) {
   return Object.entries(char?.learnedArts || {})
     .filter(([artId, info]) => Boolean(state.martialArts?.[artId]) && Boolean(info?.equipped))
@@ -303,7 +355,7 @@ export function tryAwardJianghuTitle(state, char, achievementType, art = null) {
 }
 
 // =========================================================
-// 3. 실효 능력치 계산 (선대 유산 · 노쇠 · 특수 체질 반영)
+// 3. 실효 능력치 계산
 // =========================================================
 export function getEffectiveStats(state, char) {
   if (!char) {
@@ -334,7 +386,7 @@ export function getEffectiveStats(state, char) {
 }
 
 // =========================================================
-// 4. 경지 돌파 확률 · 심마 · 파경 · 화경 반로환동
+// 4. 경지 돌파 확률 · 정사마 규칙 반영 · 반로환동
 // =========================================================
 export function calculateBreakthroughChance(state, char, options = {}) {
   if (!char || char.status === "dead") {
@@ -371,6 +423,7 @@ export function calculateBreakthroughChance(state, char, options = {}) {
   }
 
   const sect = char.sectId ? state.sects?.[char.sectId] : null;
+  const alignRule = getAlignmentRule(sect);
   const eff = getEffectiveStats(state, char);
   const con = eff.con;
   const talent = getTalentInfo(char);
@@ -463,9 +516,13 @@ export function calculateBreakthroughChance(state, char, options = {}) {
     con?.id === "dao_embryo" ? 0.06 :
     (con?.id === "yin_block" && !con.awakened) ? -0.15 : 0;
 
+  // 정사마 고경지 돌파 차이: 정파(절정+ +5%), 사파(절정+ ×0.85)
+  const alignHighAdd = targetRank >= 3 ? alignRule.highRankBreakAdd : 0;
+  const alignHighMult = targetRank >= 3 ? alignRule.highRankBreakMult : 1.0;
+
   const adjustedBase = (rule.baseRate || 0.20) * 0.76;
   const rawRate = clamp(
-    adjustedBase + insightBonus + facilityBonus + legacyBonus + seclusionLockBonus + pillBonus + elixirBonus + seclusionBonus + talentBonus + conBonus,
+    (adjustedBase + insightBonus + facilityBonus + legacyBonus + seclusionLockBonus + pillBonus + elixirBonus + seclusionBonus + talentBonus + conBonus + alignHighAdd) * alignHighMult,
     0.008,
     0.88
   );
@@ -487,15 +544,16 @@ export function calculateBreakthroughChance(state, char, options = {}) {
   const itemMitigation = pillsUsed * 0.04 + (useElixir ? 0.12 : 0) + seclusionBonus * 0.35;
   const tierRiskAdd = (rule.overSteps || 0) > 0 ? 0.12 : 0;
 
-  let riskRaw = baseRisk + tierRiskAdd - mindMitigation - itemMitigation;
+  let riskRaw = (baseRisk + tierRiskAdd - mindMitigation - itemMitigation) * alignRule.qiDeviationMult;
   if (con?.id === "open_meridians") riskRaw *= 0.5;
   if (con?.id === "yang_block") riskRaw *= con.awakened ? 0.55 : 2.0;
   if (con?.id === "killing_star") riskRaw += 0.07;
 
-  const qiDeviationRisk = Number(clamp(riskRaw, 0.02, 0.82).toFixed(3));
+  const qiDeviationRisk = Number(clamp(riskRaw, 0.02, 0.85).toFixed(3));
 
   const warnNotes = [];
   if (rule.tierWarning) warnNotes.push(rule.tierWarning);
+  if (targetRank >= 3 && alignRule.key === "사파") warnNotes.push("사파 속성 무학의 한계(절정+ 돌파 ×0.85 · 내상 위험 +25%)");
   if (innerDemon >= 20) warnNotes.push(`심마(${innerDemon}) 영향으로 주화입마 위험 상승`);
   if (rule.personalLimitBreak) {
     warnNotes.push(`천부 한계(${REALM_NAMES[rule.personalCeiling]}) 파경 도전 · 성공 시 개인 한계 영구 확장`);
@@ -570,6 +628,7 @@ export function attemptBreakthrough(state, charId, options = {}) {
   const stageInfo = getRealmQualitativeStage(targetRank);
   const success = Math.random() < calc.chance;
   const con = getConstitutionInfo(char);
+  const alignRule = getAlignmentRule(sect);
 
   if (success) {
     char.realm.rankIndex = targetRank;
@@ -586,7 +645,6 @@ export function attemptBreakthrough(state, charId, options = {}) {
       limitBroken = true;
     }
 
-    // 화경(5단계) 돌파 시 환골탈태 · 반로환동(返老還童) 발동!
     let rejuvenated = false;
     if (targetRank === 5) {
       if ((char.agingDecay || 0) > 0) rejuvenated = true;
@@ -647,7 +705,8 @@ export function attemptBreakthrough(state, charId, options = {}) {
     const repGain = Math.round(
       (BREAKTHROUGH_REP_REWARD[targetRank] || 0) *
         (genius ? 1.4 : 1.0) *
-        (calc.eraBreakthrough ? 1.5 : 1.0)
+        (calc.eraBreakthrough ? 1.5 : 1.0) *
+        alignRule.repGainMult
     );
     sect.resources.reputation += repGain;
     if ((genius && targetRank >= 5) || calc.eraBreakthrough) {
@@ -702,7 +761,6 @@ export function attemptBreakthrough(state, charId, options = {}) {
     };
   }
 
-  // 돌파 실패
   const isHardFail = calc.eraBreakthrough || calc.personalLimitBreak;
   let cooldownTurns = isHardFail ? 8 + Math.floor(Math.random() * 3) : 4 + Math.floor(targetRank / 2);
   if (con?.id === "dao_embryo") {
@@ -735,7 +793,7 @@ export function attemptBreakthrough(state, charId, options = {}) {
 }
 
 // =========================================================
-// 5. 상성 · 인물 관계 · 합격진 · 개인 신병 · 금기 마공 전투력 계산
+// 5. 상성 · 인물 관계 · 합격진 · 개인 신병 · 정사마 전투력 계산
 // =========================================================
 export function evaluateMatchup(artA, artB, charA = null, options = {}) {
   if (!artA || !artB) {
@@ -837,6 +895,8 @@ export function calculateCombatPower(state, char, opponent = null, options = {})
     };
   }
 
+  const sect = char.sectId ? state.sects?.[char.sectId] : null;
+  const alignRule = getAlignmentRule(sect);
   const eff = getEffectiveStats(state, char);
   const con = eff.con;
   const rankIdx = clamp(char.realm?.rankIndex ?? 0, 0, BASE_REALM_POWER.length - 1);
@@ -887,6 +947,15 @@ export function calculateCombatPower(state, char, opponent = null, options = {})
       ) conArtMult += 0.18;
     }
 
+    // 사파: 독공·암기술·기문병기·변/환 묘리 실전 변칙 위력 +8%
+    let sapaTrickMult = 1.0;
+    if (
+      alignRule.trickArtBonus > 0 &&
+      (["독공", "암기술", "기문병기"].includes(primaryArt.category) || ["변", "환"].includes(primaryArt.styleTag))
+    ) {
+      sapaTrickMult = 1 + alignRule.trickArtBonus;
+    }
+
     let forbiddenMult = 1.0;
     if (primaryArt.isForbidden) {
       isForbiddenUsed = true;
@@ -904,6 +973,7 @@ export function calculateCombatPower(state, char, opponent = null, options = {})
       integrityMult *
       awakenMult *
       conArtMult *
+      sapaTrickMult *
       forbiddenMult *
       harmonyMult *
       conflictMult;
@@ -931,6 +1001,8 @@ export function calculateCombatPower(state, char, opponent = null, options = {})
 
   const killingStarMult =
     con?.id === "killing_star" && (options.isRealCombat || bondMod.type === "nemesis") ? 1.20 : 1.0;
+  // 마교: 실전 전투력 +10% (친선 교류전 제외)
+  const alignCombatMult = options.isRealCombat ? alignRule.realCombatMult : 1.0;
   const formationMult = formation ? formation.powerMult : 1.0;
 
   const rawTotal =
@@ -938,6 +1010,7 @@ export function calculateCombatPower(state, char, opponent = null, options = {})
     hpFactor *
     bondMod.mult *
     killingStarMult *
+    alignCombatMult *
     formationMult;
   const total = Number(Math.max(10, rawTotal).toFixed(1));
 
@@ -972,7 +1045,7 @@ export function calculateCombatPower(state, char, opponent = null, options = {})
 }
 
 // =========================================================
-// 6. 비무 · 실전 중 깨달음 (접전 · 상성 불리 극복 · 패배 복기) (v5.1)
+// 6. 비무 · 실전 중 깨달음
 // =========================================================
 function tryCombatEnlightenment(state, { char, opponent, myArt, oppArt, mySnap, roundsPlayed, won, friendly }) {
   if (!char || char.status === "dead" || char.crippled) return null;
@@ -984,7 +1057,6 @@ function tryCombatEnlightenment(state, { char, opponent, myArt, oppArt, mySnap, 
   const toughMatchup = (mySnap?.matchup?.multiplier ?? 1) < 1;
   const intenseFight = roundsPlayed >= 6;
 
-  // 자격 조건: 동급 이상 상대, 불리 상성, 6합 이상 접전, 또는 친선 교류전 중 하나 이상 충족
   if (!toughOpponent && !toughMatchup && !intenseFight && !friendly) return null;
 
   const eff = getEffectiveStats(state, char);
@@ -996,7 +1068,7 @@ function tryCombatEnlightenment(state, { char, opponent, myArt, oppArt, mySnap, 
   else if (oppRank === myRank) chance += 0.06;
   if (toughMatchup) chance += 0.09;
   if (intenseFight) chance += 0.07;
-  if (!won) chance += 0.08; // 패배 복기 보정
+  if (!won) chance += 0.08;
   if (friendly) chance += 0.06;
   if (inBottleneck) chance += 0.07;
   chance += Math.max(0, (eff.insight - 60) * 0.0025);
@@ -1006,7 +1078,6 @@ function tryCombatEnlightenment(state, { char, opponent, myArt, oppArt, mySnap, 
 
   char.lastCombatEnlightenmentTurn = state.meta.turn;
 
-  // 효과 적용: 무공 숙련도 +5~10%, 경지 경험치 +2~5%, 병목 -2분기, 돌파 보정 +4~8%
   let masteryGain = 0;
   if (myArt && char.learnedArts?.[myArt.id]) {
     const entry = char.learnedArts[myArt.id];
@@ -1121,7 +1192,7 @@ function tryCombatEnlightenment(state, { char, opponent, myArt, oppArt, mySnap, 
 }
 
 // =========================================================
-// 7. 1:1 합(合) 단위 비무 · 실전 시뮬레이션 (심마 · 마공 발각 · 별호 · 비무 깨달음)
+// 7. 1:1 합(合) 단위 비무 · 실전 시뮬레이션 (전사 시 장문인 공석 자동 복구 연동)
 // =========================================================
 function registerBloodVengeance(state, victim, killer) {
   const victimName = fullName(victim);
@@ -1159,6 +1230,7 @@ function handleForbiddenArtInCombat(state, char, art, options = {}) {
   const fSpec = FORBIDDEN_ART_TYPES[art.forbiddenType] || FORBIDDEN_ART_TYPES.blood;
   const gearInfo = getCharacterGearBonus(state, char, art);
   const sect = char.sectId ? state.sects?.[char.sectId] : null;
+  const alignRule = getAlignmentRule(sect);
   const hasEnforcer = Boolean(sect?.positions?.enforcer && state.characters?.[sect.positions.enforcer]?.status !== "dead");
 
   const demonGain = Math.max(
@@ -1167,7 +1239,8 @@ function handleForbiddenArtInCombat(state, char, art, options = {}) {
   );
   char.innerDemon = clamp((char.innerDemon || 0) + demonGain, 0, 100);
 
-  if (!options.secret && sect && sect.alignment !== "마교" && !sect.publicEnemy) {
+  // 마교(allowForbiddenPublic: true)는 공개 실전 사용 발각 페널티 면제
+  if (!options.secret && sect && !alignRule.allowForbiddenPublic && !sect.publicEnemy) {
     const exposeChance = options.lethal ? 0.36 : 0.22;
     if (Math.random() < exposeChance) {
       art.discoveredByWorld = true;
@@ -1200,7 +1273,7 @@ export function simulateDuel(state, charAId, charBId, options = {}) {
   }
 
   const lethal = Boolean(options.lethal);
-  const isRealCombat = Boolean(options.isRealCombat ?? lethal);
+  const isRealCombat = Boolean(options.isRealCombat ?? !options.friendly);
   const applyState = options.applyState !== false;
 
   const snapA = calculateCombatPower(state, cA, cB, {
@@ -1338,8 +1411,18 @@ export function simulateDuel(state, charAId, charBId, options = {}) {
     if ((lethal && loser.stats.hp <= 0) || (nemesisLethal && Math.random() < 0.25)) {
       if (Math.random() < (lethal ? 0.45 : 0.55)) {
         loser.status = "dead";
+        loser.activity = null;
         loser.timeline.deathYear = state.meta.worldYear;
         lethalKill = true;
+
+        // 장문인·수장 전사 시 즉시 후계자 배너/승계 동기화
+        if (loser.sectId) {
+          syncSectLeaderVacancy(state, loser.sectId, {
+            formerLeaderId: loser.id,
+            formerLeaderName: fullName(loser),
+            reason: "전장 전사"
+          });
+        }
 
         if (winner.bonds?.[loser.id]?.type === "nemesis") {
           winner.feats.nemesisKilled = (winner.feats.nemesisKilled || 0) + 1;
@@ -1377,7 +1460,6 @@ export function simulateDuel(state, charAId, charBId, options = {}) {
       }
     }
 
-    // 비무 · 실전 중 깨달음 판정 (양측 생존자 대상)
     if (!options.skipEnlightenment) {
       const enlA = tryCombatEnlightenment(state, {
         char: cA,
@@ -1426,14 +1508,14 @@ export function simulateDuel(state, charAId, charBId, options = {}) {
 }
 
 // =========================================================
-// 8. 문파 공식 비무 (사형제 합격진 · 출전 편성 · 비무 깨달음 수집)
+// 8. 문파 공식 비무 (후기지수 제자전 / 장문·원로 전력전 구분 지원)
 // =========================================================
-function resolveTeamPlan(state, sectId, teamSize = 3, explicitPlan = null, explicitIds = null) {
+function resolveTeamPlan(state, sectId, teamSize = 3, explicitPlan = null, explicitIds = null, juniorOnly = false) {
   if (Array.isArray(explicitPlan) && explicitPlan.length > 0) {
     const picked = explicitPlan
       .map((slot) => {
         const char = state.characters?.[slot?.charId];
-        if (!char || char.sectId !== sectId || char.status !== "active") return null;
+        if (!char || char.sectId !== sectId || char.status !== "active" || char.crippled) return null;
         return { char, artId: slot.artId || char.primaryArtId || null };
       })
       .filter(Boolean);
@@ -1443,13 +1525,19 @@ function resolveTeamPlan(state, sectId, teamSize = 3, explicitPlan = null, expli
   if (Array.isArray(explicitIds) && explicitIds.length > 0) {
     const picked = explicitIds
       .map((id) => state.characters?.[id])
-      .filter((c) => c && c.sectId === sectId && c.status === "active")
+      .filter((c) => c && c.sectId === sectId && c.status === "active" && !c.crippled)
       .map((char) => ({ char, artId: char.primaryArtId || null }));
     if (picked.length > 0) return picked.slice(0, teamSize);
   }
 
-  return Object.values(state.characters || {})
-    .filter((c) => c.sectId === sectId && c.status === "active")
+  const pool = juniorOnly
+    ? getJuniorEligibleMembers(state, sectId).members
+    : Object.values(state.characters || {}).filter(
+        (c) => c.sectId === sectId && c.status === "active" && !c.crippled
+      );
+
+  return pool
+    .slice()
     .sort((a, b) => calculateCombatPower(state, b).total - calculateCombatPower(state, a).total)
     .slice(0, teamSize)
     .map((char) => ({ char, artId: char.primaryArtId || null }));
@@ -1483,8 +1571,10 @@ export function simulateSectMatch(state, sectAId, sectBId, options = {}) {
 
   const teamSize = options.teamSize || 3;
   const mode = options.mode || "winner_stays";
-  const planA = resolveTeamPlan(state, sectAId, teamSize, options.teamAPlan, options.teamAIds);
-  const planB = resolveTeamPlan(state, sectBId, teamSize, options.teamBPlan, options.teamBIds);
+  // 일반 비무·친선 교류전은 기본 후기지수(제자)전, 명시적 false 시 장문·원로 전력전
+  const juniorOnly = options.juniorOnly !== false;
+  const planA = resolveTeamPlan(state, sectAId, teamSize, options.teamAPlan, options.teamAIds, juniorOnly);
+  const planB = resolveTeamPlan(state, sectBId, teamSize, options.teamBPlan, options.teamBIds, juniorOnly);
 
   if (planA.length === 0 || planB.length === 0) {
     return { ok: false, reason: "출전 가능한 활동 문도가 부족합니다." };
@@ -1510,7 +1600,7 @@ export function simulateSectMatch(state, sectAId, sectBId, options = {}) {
 
     const duel = simulateDuel(state, fA.id, fB.id, {
       lethal: Boolean(options.lethal),
-      isRealCombat: Boolean(options.isRealCombat),
+      isRealCombat: options.isRealCombat ?? !options.friendly,
       friendly: Boolean(options.friendly),
       applyState: options.applyState !== false,
       artAId: slotA.artId,
@@ -1558,20 +1648,22 @@ export function simulateSectMatch(state, sectAId, sectBId, options = {}) {
   const loserSect = aWon ? sectB : sectA;
 
   if (options.applyState !== false) {
+    const winAlign = getAlignmentRule(winnerSect);
     if (options.friendly) {
       sectA.resources.reputation += 6;
       sectB.resources.reputation += 6;
     } else {
       const tierDiffBonus = Math.max(0, (loserSect.tier || 0) - (winnerSect.tier || 0)) * 8;
-      winnerSect.resources.reputation += 18 + tierDiffBonus;
-      loserSect.resources.reputation = Math.max(0, loserSect.resources.reputation - 8);
+      const fullBonus = juniorOnly ? 0 : 8;
+      winnerSect.resources.reputation += Math.round((18 + tierDiffBonus + fullBonus) * winAlign.repGainMult);
+      loserSect.resources.reputation = Math.max(0, loserSect.resources.reputation - (juniorOnly ? 8 : 12));
     }
 
     syncHistoryScore(state, sectA);
     syncHistoryScore(state, sectB);
 
     if (!options.skipRelationDelta) {
-      const delta = options.friendly ? 10 : -10;
+      const delta = options.friendly ? 10 : juniorOnly ? -8 : -14;
       sectA.relations[sectB.id] = clamp((sectA.relations[sectB.id] || 0) + delta, -100, 100);
       sectB.relations[sectA.id] = clamp((sectB.relations[sectA.id] || 0) + delta, -100, 100);
     }
@@ -1600,6 +1692,7 @@ export function simulateSectMatch(state, sectAId, sectBId, options = {}) {
   if (formationA.active) formNotes.push(`${sectA.name} ${formationA.name}`);
   if (formationB.active) formNotes.push(`${sectB.name} ${formationB.name}`);
   const formSuffix = formNotes.length ? ` [${formNotes.join(" · ")} 발동]` : "";
+  const scopeLabel = juniorOnly ? "후기지수 " : "장문·원로 전력 ";
 
   const log = pushCombatLog(state, {
     type: options.friendly ? "friendly_exchange" : "sect_match",
@@ -1610,6 +1703,7 @@ export function simulateSectMatch(state, sectAId, sectBId, options = {}) {
     },
     outcome: {
       mode,
+      juniorOnly,
       friendly: Boolean(options.friendly),
       winnerSectId: winnerSect.id,
       loserSectId: loserSect.id,
@@ -1619,12 +1713,13 @@ export function simulateSectMatch(state, sectAId, sectBId, options = {}) {
       formationB: formationB.active ? formationB : null
     },
     narrative: options.friendly
-      ? `${cal} ${year}년 ${seasonText}, ${sectA.name}과(와) ${sectB.name}이(가) 친선 연무 교류전을 열어 우의를 다졌다(${winnerSect.name} 우세 · ${matches.length}전).${formSuffix}`
-      : `${cal} ${year}년 ${seasonText}, ${sectA.name}과(와) ${sectB.name}의 문파 비무에서 ${winnerSect.name}이(가) ${matches.length}전 끝에 승리를 거두었다.${formSuffix}`
+      ? `${cal} ${year}년 ${seasonText}, ${sectA.name}과(와) ${sectB.name}이(가) ${scopeLabel}친선 연무 교류전을 열어 우의를 다졌다(${winnerSect.name} 우세 · ${matches.length}전).${formSuffix}`
+      : `${cal} ${year}년 ${seasonText}, ${sectA.name}과(와) ${sectB.name}의 ${scopeLabel}문파 비무에서 ${winnerSect.name}이(가) ${matches.length}전 끝에 승리를 거두었다.${formSuffix}`
   });
 
   return {
     ok: true,
+    juniorOnly,
     winnerSectId: winnerSect.id,
     loserSectId: loserSect.id,
     winnerSectName: winnerSect.name,
@@ -1639,7 +1734,7 @@ export function simulateSectMatch(state, sectAId, sectBId, options = {}) {
 }
 
 // =========================================================
-// 9. 전면 문파전 (합격진 · 약탈 · 비급 잔결 · 신물 탈취 · 멸문 유적화)
+// 9. 전면 문파전 (장문·고수 총출동 생사 사투 · 마교/사파 약탈 보정)
 // =========================================================
 export function simulateSectWar(state, attackerSectId, defenderSectId, options = {}) {
   const attacker = state.sects?.[attackerSectId];
@@ -1648,15 +1743,15 @@ export function simulateSectWar(state, attackerSectId, defenderSectId, options =
     return { ok: false, reason: "전쟁 가능한 활성 세력이 아닙니다." };
   }
 
-  const planA = resolveTeamPlan(state, attackerSectId, 4, options.teamAPlan, options.teamAIds);
-  const planB = resolveTeamPlan(state, defenderSectId, 4, options.teamBPlan, options.teamBIds);
+  const planA = resolveTeamPlan(state, attackerSectId, 4, options.teamAPlan, options.teamAIds, false);
+  const planB = resolveTeamPlan(state, defenderSectId, 4, options.teamBPlan, options.teamBIds, false);
 
   if (options.attackerAllySectId) {
-    const allyTop = resolveTeamPlan(state, options.attackerAllySectId, 1)[0];
+    const allyTop = resolveTeamPlan(state, options.attackerAllySectId, 1, null, null, false)[0];
     if (allyTop) planA.push(allyTop);
   }
   if (options.defenderAllySectId) {
-    const allyTop = resolveTeamPlan(state, options.defenderAllySectId, 1)[0];
+    const allyTop = resolveTeamPlan(state, options.defenderAllySectId, 1, null, null, false)[0];
     if (allyTop) planB.push(allyTop);
   }
 
@@ -1717,11 +1812,14 @@ export function simulateSectWar(state, attackerSectId, defenderSectId, options =
   const attackerWon = idxB >= planB.length;
   const winner = attackerWon ? attacker : defender;
   const loser = attackerWon ? defender : attacker;
+  const winAlign = getAlignmentRule(winner);
 
-  const silverLoot = Math.round((loser.resources.silver || 0) * 0.28);
+  // 마교(+40%) · 사파(+15%) 약탈량 반영
+  const lootRatio = Math.min(0.48, 0.28 * winAlign.warLootMult);
+  const silverLoot = Math.round((loser.resources.silver || 0) * lootRatio);
   loser.resources.silver = Math.max(0, (loser.resources.silver || 0) - silverLoot);
   winner.resources.silver += silverLoot;
-  winner.resources.reputation += 35 + (loser.tier || 0) * 8;
+  winner.resources.reputation += Math.round((35 + (loser.tier || 0) * 8) * winAlign.repGainMult);
   loser.resources.reputation = Math.max(0, loser.resources.reputation - 35);
 
   if ((loser.tier || 0) >= 2 && (loser.tier || 0) >= (winner.tier || 0)) {
@@ -1750,10 +1848,11 @@ export function simulateSectWar(state, attackerSectId, defenderSectId, options =
   let plunderedArtId = null;
   let fragmentedArtId = null;
   const loserArts = (loser.ownedArtIds || []).filter((id) => Boolean(state.martialArts?.[id]));
-  if (loserArts.length > 0 && Math.random() < 0.45) {
+  const artLootChance = Math.min(0.75, 0.45 * winAlign.warLootMult);
+  if (loserArts.length > 0 && Math.random() < artLootChance) {
     const targetArtId = loserArts[loserArts.length - 1];
     const targetArt = state.martialArts[targetArtId];
-    if (Math.random() < 0.55 && !winner.ownedArtIds.includes(targetArtId)) {
+    if (Math.random() < 0.6 && !winner.ownedArtIds.includes(targetArtId)) {
       winner.ownedArtIds.push(targetArtId);
       plunderedArtId = targetArtId;
     } else if (targetArt && targetArt.integrity === "intact") {
