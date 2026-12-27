@@ -2,9 +2,13 @@
 import {
   REALM_NAMES,
   MARTIAL_ART_CATEGORIES,
-  STYLE_TAGS,
-  ELEMENT_TAGS,
   FORBIDDEN_ART_TYPES,
+  CONSTITUTIONS,
+  getAlignmentRule,
+  syncSectLeaderVacancy,
+  getConstitutionInfo,
+  rollTalentGrade,
+  scoreConstitutionSectFit,
   getCategoryPreset,
   getYearRealmCap,
   calculateSectHistoryBreakdown
@@ -59,7 +63,7 @@ function getActiveNpcSects(state) {
 
 function getActiveMembers(state, sectId) {
   return Object.values(state.characters || {}).filter(
-    (c) => c.sectId === sectId && c.status === "active"
+    (c) => c.sectId === sectId && c.status === "active" && !c.crippled
   );
 }
 
@@ -99,8 +103,24 @@ function adjustRelation(sectA, sectB, delta) {
   sectB.relations[sectA.id] = clamp((sectB.relations[sectA.id] || 0) + delta, -100, 100);
 }
 
+function getPool(state) {
+  const p = state.world?.namingPool;
+  return {
+    commonSurnames: p?.commonSurnames?.length ? p.commonSurnames : ["진", "소", "여", "우", "기", "도", "윤", "서"],
+    givenSyllables: p?.givenSyllables?.length ? p.givenSyllables : ["랑", "설", "현", "묵", "연", "청", "벽", "휘"]
+  };
+}
+
+// 정사마 성향 할인 반영 살수 청부 비용 계산 공용 헬퍼
+export function getAssassinContractCost(state, targetChar) {
+  const playerSect = getPlayerSect(state);
+  const alignRule = getAlignmentRule(playerSect);
+  const base = 240 + (targetChar?.realm?.rankIndex || 0) * 90;
+  return Math.round(base * (alignRule.assassinCostMult || 1.0));
+}
+
 // =========================================================
-// 0. 금기 마공 비급 생성 공용 헬퍼 (경매장 · 유적 · 이단 기연 공용)
+// 0. 금기 마공 비급 생성 공용 헬퍼
 // =========================================================
 export function createForbiddenArt(state, options = {}) {
   const year = state.meta.worldYear;
@@ -195,7 +215,6 @@ export function processJianghuEventsTurn(state) {
   const year = state.meta.worldYear;
   const season = state.meta.season;
 
-  // 지난 분기 미처리 대기 이벤트 자동 만료 정리
   if (state.world.pendingEnvoy && turn > (state.world.pendingEnvoy.deadlineTurn || 0)) {
     autoExpireEnvoy(state, events);
   }
@@ -212,11 +231,9 @@ export function processJianghuEventsTurn(state) {
     if (res.ok && res.log) events.push(res.log);
   }
 
-  // 봉문(封門) 중인 문파는 외부 사신·경매·살수 야습이 차단됨 (단, 조정 칙서는 예외 가능)
   const isLocked = Boolean(playerSect.seclusionLock);
   let triggered = null;
 
-  // 1) 10년 주기 강호 경매장 개장 (봄, 10년+, 위기/봉문 아닐 때)
   if (
     !isLocked &&
     season === 1 &&
@@ -229,7 +246,6 @@ export function processJianghuEventsTurn(state) {
     triggered = "auction";
   }
 
-  // 2) 살수문 야습 (혈원 세력이 존재할 때, 8분기 쿨타임)
   if (
     !isLocked &&
     !state.world.pendingAssassin &&
@@ -241,7 +257,6 @@ export function processJianghuEventsTurn(state) {
     }
   }
 
-  // 3) 조정(관부) 특무기관 개입 (일대명문 Tier 2+ 또는 무림공적 · 12년 쿨타임)
   if (
     !state.world.pendingCourt &&
     !state.world.activeCrisis &&
@@ -250,13 +265,12 @@ export function processJianghuEventsTurn(state) {
     ((playerSect.tier || 0) >= 2 || playerSect.publicEnemy) &&
     year - (state.world.lastCourtYear || 0) >= 12
   ) {
-    if (Math.random() < (playerSect.publicEnemy ? 0.45 : 0.25)) {
+    if (Math.random() < (playerSect.publicEnemy || playerSect.alignment === "마교" ? 0.42 : 0.25)) {
       triggerCourtIntervention(state, events);
       triggered = triggered || "court";
     }
   }
 
-  // 4) 타 문파 사신 · 도전장 (양방향 외교 · 4분기 쿨타임)
   if (
     !isLocked &&
     !state.world.pendingEnvoy &&
@@ -264,7 +278,7 @@ export function processJianghuEventsTurn(state) {
     !state.world.activeCrisis &&
     turn - (state.world.lastEnvoyTurn || 0) >= 4
   ) {
-    if (tryTriggerIncomingEnvoy(state, events)) {
+    if (tryTriggerConstitutionSeeker(state, events) || tryTriggerIncomingEnvoy(state, events)) {
       triggered = triggered || "envoy";
     }
   }
@@ -273,14 +287,107 @@ export function processJianghuEventsTurn(state) {
 }
 
 // =========================================================
-// 2. 타 문파 사신 방문 & 도전장 (양방향 외교 8종)
+// 1-B. 문파 궁합 특수 체질 인재의 산문 내방(입문 청원)
+// =========================================================
+function tryTriggerConstitutionSeeker(state, events) {
+  const playerSect = getPlayerSect(state);
+  if (!playerSect || (playerSect.tier || 0) < 1) return false;
+  if (Math.random() > 0.14) return false;
+
+  const ownedCats = new Set(
+    (playerSect.ownedArtIds || []).map((id) => state.martialArts?.[id]?.category).filter(Boolean)
+  );
+  const ownedElems = new Set(
+    (playerSect.ownedArtIds || []).map((id) => state.martialArts?.[id]?.element).filter(Boolean)
+  );
+
+  const candidates = [];
+  if (ownedCats.has("검법")) candidates.push({ id: "weapon_heart", weaponSpecialty: "검법" });
+  if (ownedCats.has("도법")) candidates.push({ id: "weapon_heart", weaponSpecialty: "도법" });
+  if (ownedCats.has("창법")) candidates.push({ id: "weapon_heart", weaponSpecialty: "창법" });
+  if (ownedElems.has("음") || ownedCats.has("내가심법")) candidates.push({ id: "yin_block", weaponSpecialty: null });
+  if (ownedElems.has("양") || ownedCats.has("속성기공")) candidates.push({ id: "yang_block", weaponSpecialty: null });
+  if (ownedCats.has("독공") || ownedElems.has("독")) candidates.push({ id: "poison_body", weaponSpecialty: null });
+  if (ownedCats.has("호신외공") || ownedCats.has("권법")) candidates.push({ id: "iron_bones", weaponSpecialty: null });
+  if (ownedCats.has("암기술") || ownedCats.has("기문병기")) candidates.push({ id: "spirit_eye", weaponSpecialty: null });
+  if (playerSect.alignment === "사파" || playerSect.alignment === "마교") candidates.push({ id: "killing_star", weaponSpecialty: null });
+  if (playerSect.alignment === "정파") candidates.push({ id: "open_meridians", weaponSpecialty: null });
+
+  if (candidates.length === 0) return false;
+
+  const chosenCon = pick(candidates);
+  const spec = CONSTITUTIONS[chosenCon.id];
+  if (!spec) return false;
+
+  const fit = scoreConstitutionSectFit(state, chosenCon, playerSect);
+  const pool = getPool(state);
+  const year = state.meta.worldYear;
+  const season = state.meta.season;
+  const turn = state.meta.turn;
+  const cal = getCal(state);
+
+  const familyName = pick(pool.commonSurnames);
+  const givenName = pick(pool.givenSyllables) + pick(pool.givenSyllables);
+  const age = randInt(14, 21);
+  const talentGrade = rollTalentGrade({ minGradeIdx: 1, sectTier: playerSect.tier || 1, allowCentury: false });
+  const conLabel = chosenCon.weaponSpecialty
+    ? `${spec.name}(${chosenCon.weaponSpecialty.slice(0, 1)})`
+    : spec.needsAwakening
+      ? `${spec.name}[미각성]`
+      : spec.awakenedName;
+
+  const envoyId = nextId(state, "env");
+  const envoy = {
+    id: envoyId,
+    type: "constitution_seeker",
+    fromSectId: playerSect.id,
+    fromSectName: playerSect.name,
+    year,
+    season,
+    deadlineTurn: turn + 1,
+    title: `체질 인재 내방: ${familyName}${givenName} (${conLabel})`,
+    desc: `${playerSect.name}의 무학 소문을 듣고 '${conLabel}' 체질을 지닌 ${age}세의 소년·소녀가 산문 앞에 무릎을 꿇고 입문을 청원해 왔습니다. (문파 궁합: ${fit.label} · ${fit.reasons.slice(0, 2).join(", ") || "무학 호응"})`,
+    payload: {
+      familyName,
+      givenName,
+      age,
+      talentGrade,
+      constitution: {
+        id: chosenCon.id,
+        awakened: !spec.needsAwakening,
+        weaponSpecialty: chosenCon.weaponSpecialty || null
+      },
+      fitLabel: fit.label,
+      fee: 70
+    },
+    options: [
+      { key: "accept", label: "문하로 거둔다 (정착비 70냥 · 명성+5)" },
+      { key: "decline", label: "연이 아니라며 돌려보낸다" }
+    ]
+  };
+
+  state.world.pendingEnvoy = envoy;
+  state.world.lastEnvoyTurn = turn;
+
+  pushEventLog(state, events, {
+    type: "constitution_seeker_arrived",
+    importance: 2,
+    refs: { sectIds: [playerSect.id] },
+    outcome: { conId: chosenCon.id, fitLabel: fit.label },
+    narrative: `${cal} ${year}년 ${SEASONS[season] || ""}, ${playerSect.name}의 무학에 이끌려 '${conLabel}' 체질을 품은 ${age}세의 ${familyName}${givenName}이(가) 산문을 찾아왔다.`
+  });
+
+  return true;
+}
+
+// =========================================================
+// 2. 타 문파 사신 방문 & 도전장 (정사마 성향별 가중치 · 후기지수 비무 연동)
 // =========================================================
 function tryTriggerIncomingEnvoy(state, events) {
   const playerSect = getPlayerSect(state);
   const npcs = getActiveNpcSects(state).filter((s) => getActiveMembers(state, s.id).length > 0);
   if (!playerSect || npcs.length === 0) return false;
 
-  // 기본 발생 확률 (무림공적이나 혈원이 있으면 상승)
   const hasHostile = npcs.some((s) => (playerSect.relations?.[s.id] || 0) <= -30);
   const baseProb = playerSect.publicEnemy ? 0.55 : hasHostile ? 0.42 : 0.34;
   if (Math.random() > baseProb) return false;
@@ -300,27 +407,27 @@ function tryTriggerIncomingEnvoy(state, events) {
     const isAllied = playerSect.pacts?.[s.id] === "alliance";
     const isSuzerain = playerSect.suzerainId === s.id;
     const isVassal = s.suzerainId === playerSect.id;
+    const isDemonic = s.alignment === "마교";
+    const isSapa = s.alignment === "사파";
+    const isOrthodox = s.alignment === "정파";
 
-    // (1) 산문 습격 (혈원 -70 이하 또는 무림공적 토벌 정파)
-    if ((rel <= -70 || (playerSect.publicEnemy && s.alignment === "정파" && s.tier >= 1)) && !isAllied) {
-      candidates.push({ type: "raid", sect: s, weight: playerSect.publicEnemy ? 26 : 20 });
+    if ((rel <= -70 || (playerSect.publicEnemy && isOrthodox && s.tier >= 1)) && !isAllied) {
+      candidates.push({ type: "raid", sect: s, weight: (playerSect.publicEnemy ? 26 : 20) + (isDemonic ? 12 : 0) });
     }
-    // (2) 화친 사신 (적대 -30 이하이면서 본 문파보다 약세)
-    if (rel <= -30 && (s.historyScore || 0) < (playerSect.historyScore || 0) * 0.9 && (s.resources?.silver || 0) >= 80) {
-      candidates.push({ type: "peace_envoy", sect: s, weight: 10 });
+    if (rel <= -30 && (s.historyScore || 0) < (playerSect.historyScore || 0) * 0.9 && (s.resources?.silver || 0) >= 80 && !isDemonic) {
+      candidates.push({ type: "peace_envoy", sect: s, weight: isSapa ? 14 : 10 });
     }
-    // (3) 강대 NPC -> 약소 본문 자릿세·의탁 압박
     if (
       (playerSect.tier || 0) <= 1 &&
       (s.tier || 0) >= (playerSect.tier || 0) + 2 &&
       !isAllied &&
       !isSuzerain &&
       rel < 30 &&
-      (sameRegion || s.alignment === "사파" || s.alignment === "마교")
+      (sameRegion || isSapa || isDemonic)
     ) {
-      candidates.push({ type: "extortion", sect: s, weight: sameRegion ? 20 : 12 });
+      const extWeight = (sameRegion ? 18 : 10) + (isSapa ? 12 : isDemonic ? 14 : -4);
+      if (extWeight > 0) candidates.push({ type: "extortion", sect: s, weight: extWeight });
     }
-    // (4) 약소 NPC -> 강대 본문 산하 의탁 청원
     if (
       (playerSect.tier || 0) >= 2 &&
       (s.tier || 0) <= (playerSect.tier || 0) - 2 &&
@@ -330,20 +437,16 @@ function tryTriggerIncomingEnvoy(state, events) {
     ) {
       candidates.push({ type: "vassal_plea", sect: s, weight: 14 });
     }
-    // (5) 정식 비무 도전장 (도장 깨기 — 경쟁, 동일 거점, 분파 정통성 대결)
     if (rel > -70 && rel < 20 && !isAllied && !isSuzerain && !isVassal) {
-      const w = (isBranchPair ? 24 : 0) + (sameRegion ? 14 : 0) + (rel <= -25 ? 14 : 7);
+      const w = (isBranchPair ? 24 : 0) + (sameRegion ? 14 : 0) + (rel <= -25 ? 14 : 7) + (isDemonic ? 8 : 0);
       candidates.push({ type: "challenge", sect: s, weight: w });
     }
-    // (6) 우호 문파 축하 예물 증정
-    if (rel >= 25 || isAllied || isVassal) {
-      candidates.push({ type: "gift", sect: s, weight: isAllied ? 16 : 11 });
+    if ((rel >= 25 || isAllied || isVassal) && !isDemonic) {
+      candidates.push({ type: "gift", sect: s, weight: isAllied ? 16 : isOrthodox ? 14 : 9 });
     }
-    // (7) 우호 문파 친선 교류전 초청
-    if (rel >= 25 || isAllied) {
-      candidates.push({ type: "friendly_invite", sect: s, weight: 12 });
+    if ((rel >= 25 || isAllied) && !isDemonic) {
+      candidates.push({ type: "friendly_invite", sect: s, weight: isOrthodox ? 16 : isSapa ? 6 : 12 });
     }
-    // (8) 우호 문파 혈맹 / 비급 교환 역제안
     if (rel >= 50) {
       const theirOffer = (s.ownedArtIds || [])
         .map((id) => state.martialArts?.[id])
@@ -397,7 +500,7 @@ function tryTriggerIncomingEnvoy(state, events) {
       payload: { silver, herbs, intel },
       options: [
         { key: "accept", label: `정중히 수령 (은자+${silver} · 우호+8)` },
-        { key: "reciprocate", label: `답례품(60냥) 회신 (명성+6 · 우호+18)` }
+        { key: "reciprocate", label: "답례품(60냥) 회신 (명성+6 · 우호+18)" }
       ]
     };
   } else if (picked.type === "friendly_invite") {
@@ -409,11 +512,11 @@ function tryTriggerIncomingEnvoy(state, events) {
       year,
       season,
       deadlineTurn: turn + 1,
-      title: `${from.name}의 친선 연무 교류전 초청`,
-      desc: `'${from.name}'의 사신이 찾아와 양 문파 젊은 제자들의 기량을 겨루는 친선 교류전을 청했습니다. (살기 없음 · 경험치·우호·인연 형성)`,
-      payload: {},
+      title: `${from.name}의 후기지수 친선 교류전 초청`,
+      desc: `'${from.name}'의 사신이 찾아와 양 문파의 후기지수(제자)들이 기량을 겨루는 친선 연무 교류전을 청했습니다. (장문·원로 제외 · 살기 없음 · 인연/깨달음 기회)`,
+      payload: { juniorOnly: true },
       options: [
-        { key: "accept_lineup", label: "출전 편성 후 교류전 응낙", needsLineup: true, lineupKind: "envoy_friendly" },
+        { key: "accept_lineup", label: "후기지수 출전 편성 후 교류전 응낙", needsLineup: true, lineupKind: "envoy_friendly" },
         { key: "decline", label: "정중히 사양 (우호-4)" }
       ]
     };
@@ -429,7 +532,7 @@ function tryTriggerIncomingEnvoy(state, events) {
         season,
         deadlineTurn: turn + 1,
         title: `${from.name}의 세교 혈맹 제안`,
-        desc: `'${from.name}'에서 오랜 우의를 바탕으로 양 문파가 환란을 함께하는 혈맹을 맺자고 먼저 사신을 보내왔습니다. (예식 비용 부담 없음)`,
+        desc: `'${from.name}'에서 오랜 우의를 바탕으로 양 문파가 환란을 함께하는 혈맹을 맺자고 먼저 사신을 보내왔습니다.`,
         payload: {},
         options: [
           { key: "accept", label: "혈맹 수락 (혈맹 체결 · 우호+20 · 명성+8)" },
@@ -459,6 +562,8 @@ function tryTriggerIncomingEnvoy(state, events) {
   } else if (picked.type === "challenge") {
     const isBranch =
       from.lineage?.parentSectId === playerSect.id || playerSect.lineage?.parentSectId === from.id;
+    const isDemonicChallenge = from.alignment === "마교";
+    const juniorOnly = !isDemonicChallenge;
     envoy = {
       id: envoyId,
       type: "challenge",
@@ -467,20 +572,30 @@ function tryTriggerIncomingEnvoy(state, events) {
       year,
       season,
       deadlineTurn: turn + 1,
-      title: isBranch
-        ? `분파 정통성 도전장: ${from.name}`
-        : `문파 비무 도전장: ${from.name}`,
-      desc: isBranch
-        ? `같은 뿌리에서 갈라진 '${from.name}'이(가) 정통성을 가려보자며 정예 3인을 이끌고 산문 앞에 도전장을 내밀었습니다.`
-        : `'${from.name}'의 고수들이 본 문파의 무학 수준을 시험하겠다며 3인 연승 비무(도장 깨기)를 신청해 왔습니다. 거절하면 강호의 비웃음을 삽니다.`,
-      payload: { isBranch },
+      title: isDemonicChallenge
+        ? `마교 실력 시험 도전장: ${from.name}`
+        : isBranch
+          ? `분파 정통성 후기지수 도전장: ${from.name}`
+          : `후기지수 비무 도전장: ${from.name}`,
+      desc: isDemonicChallenge
+        ? `강자존을 내세운 마교 세력 '${from.name}'의 고수들이 장문인까지 직접 나서라며 전력 3인 비무를 걸어왔습니다!`
+        : isBranch
+          ? `같은 뿌리에서 갈라진 '${from.name}'이(가) 차세대 정통성을 가려보자며 후기지수 제자 3인을 이끌고 산문 앞에 도전장을 내밀었습니다.`
+          : `'${from.name}'이(가) 양 문파 후기지수(제자)들의 무학 수준을 겨뤄보자며 3인 연승 비무를 청해 왔습니다.`,
+      payload: { isBranch, juniorOnly },
       options: [
-        { key: "accept_lineup", label: "출전 편성 후 비무 응전 (승리 시 명성 대폭↑)", needsLineup: true, lineupKind: "envoy_challenge" },
+        {
+          key: "accept_lineup",
+          label: juniorOnly ? "후기지수 편성 후 비무 응전 (승리 시 명성↑)" : "장문·고수 전력 편성 후 응전 (승리 시 명성 대폭↑)",
+          needsLineup: true,
+          lineupKind: juniorOnly ? "envoy_challenge" : "envoy_challenge_full"
+        },
         { key: "decline", label: "도전 거절 (안전 · 명성-14 · 제자 충성-3)" }
       ]
     };
   } else if (picked.type === "extortion") {
     const tribute = 75 + (from.tier || 2) * 25;
+    const isDemonicExtort = from.alignment === "마교";
     envoy = {
       id: envoyId,
       type: "extortion",
@@ -489,13 +604,18 @@ function tryTriggerIncomingEnvoy(state, events) {
       year,
       season,
       deadlineTurn: turn + 1,
-      title: `${from.name}의 자릿세 · 복종 압박`,
+      title: isDemonicExtort ? `${from.name}의 마교 복종 강요` : `${from.name}의 자릿세 · 복종 압박`,
       desc: `거대 세력 '${from.name}'의 사자가 오만한 태도로 찾아와 보호비 은자 ${tribute}냥을 바치거나 산하로 들어오라고 협박합니다.`,
-      payload: { tribute },
+      payload: { tribute, juniorOnly: !isDemonicExtort },
       options: [
         { key: "pay", label: `은자 ${tribute}냥 상납하고 굴복 (생존 · 제자 충성-5)` },
         { key: "vassal", label: `${from.name} 산하 의탁 수용 (분기 공납 15% · 보호)` },
-        { key: "resist_lineup", label: "모욕을 거부하고 항전 편성 (즉각 비무 · 우호-35)", needsLineup: true, lineupKind: "envoy_challenge" }
+        {
+          key: "resist_lineup",
+          label: "모욕을 거부하고 항전 편성 (즉각 비무 · 우호-35)",
+          needsLineup: true,
+          lineupKind: isDemonicExtort ? "envoy_challenge_full" : "envoy_challenge"
+        }
       ]
     };
   } else if (picked.type === "vassal_plea") {
@@ -525,15 +645,13 @@ function tryTriggerIncomingEnvoy(state, events) {
       year,
       season,
       deadlineTurn: turn + 1,
-      title: playerSect.publicEnemy
-        ? `무림공적 토벌대 산문 습격: ${from.name}`
-        : `혈원 숙적 산문 습격: ${from.name}`,
+      title: playerSect.publicEnemy ? `무림공적 토벌대 산문 습격: ${from.name}` : `혈원 숙적 산문 습격: ${from.name}`,
       desc: playerSect.publicEnemy
         ? `금기 마공 발각을 명분으로 '${from.name}'이(가) 정예 토벌대를 이끌고 산문 앞까지 들이닥쳤습니다!`
-        : `불구대천의 숙적 '${from.name}'이(가) 전면 혈전을 선포하며 산문을 포위했습니다!`,
+        : `불구대천의 숙적 '${from.name}'이(가) 전면 혈전을 선포하며 산문을 포위했습니다! (장문인 포함 총력전)`,
       payload: { appeaseSilver },
       options: [
-        { key: "defend_lineup", label: "정예 편성 후 산문 방어 전면전 (생사 결전)", needsLineup: true, lineupKind: "envoy_raid" },
+        { key: "defend_lineup", label: "정예 4인 편성 후 산문 방어 전면전 (생사 결전)", needsLineup: true, lineupKind: "envoy_raid" },
         { key: "appease", label: `배상금 ${appeaseSilver}냥 바치고 휴전 (명성-22 · 우호+35)` }
       ]
     };
@@ -593,23 +711,94 @@ export function resolveEnvoy(state, choiceKey, options = {}) {
     return { ok: false, reason: "처리할 타 문파 사신·도전장이 없습니다." };
   }
 
-  const from = state.sects?.[env.fromSectId];
   const year = state.meta.worldYear;
   const cal = getCal(state);
   const seasonText = SEASONS[state.meta.season] || "";
 
+  if (env.type === "constitution_seeker") {
+    state.world.pendingEnvoy = null;
+    if (choiceKey === "decline") {
+      const log = pushEventLog(state, null, {
+        type: "constitution_seeker_declined",
+        importance: 1,
+        refs: { sectIds: [playerSect.id] },
+        narrative: `${cal} ${year}년 ${seasonText}, ${playerSect.name}은(는) 산문을 찾아온 체질 인재 ${env.payload?.familyName || ""}${env.payload?.givenName || ""}의 입문 청원을 돌려보냈다.`
+      });
+      return { ok: true, log };
+    }
+    const fee = env.payload?.fee || 70;
+    if ((playerSect.resources.silver || 0) < fee) {
+      return { ok: false, reason: `정착비(${fee}냥)가 부족합니다.` };
+    }
+    playerSect.resources.silver -= fee;
+    const id = nextId(state, "char");
+    const leader = playerSect.leaderId ? state.characters?.[playerSect.leaderId] : null;
+    const absGen = leader && typeof leader.absGen === "number" ? leader.absGen + 1 : 1;
+    const joinOrder = playerSect.nextJoinOrder || 1;
+    playerSect.nextJoinOrder = joinOrder + 1;
+    const starterArtId = playerSect.ownedArtIds.find((aid) => !state.martialArts?.[aid]?.isForbidden) || playerSect.ownedArtIds[0] || null;
+    const con = env.payload.constitution;
+    const maxHp = con?.id === "yin_block" ? 72 : con?.id === "iron_bones" ? 115 : 95;
+
+    state.characters[id] = {
+      id,
+      familyName: env.payload.familyName,
+      givenName: env.payload.givenName,
+      title: null,
+      sectId: playerSect.id,
+      origin: "체질내방",
+      role: "내문제자",
+      status: "active",
+      crippled: false,
+      recruitType: "disciple",
+      absGen,
+      joinOrder,
+      loyalty: 95,
+      masterId: leader?.id || null,
+      activity: null,
+      talentGrade: env.payload.talentGrade || "gifted",
+      talentTier: "normal",
+      constitution: con,
+      fortune: 55 + randInt(0, 35),
+      ambition: 50 + randInt(0, 30),
+      innerDemon: 0,
+      winStreak: 0,
+      gearIds: [],
+      timeline: { birthYear: year - (env.payload.age || 16), joinYear: year, deathYear: null },
+      family: { parentIds: [], childrenIds: [] },
+      realm: { rankIndex: 0, exp: 8, bottleneck: false, bottleneckTurns: 0, seclusionBonus: 0, limitBreakCount: 0 },
+      stats: { physique: 56, insight: 60, mind: 56, hp: maxHp, maxHp },
+      agingDecay: 0,
+      feats: { duelsWon: 0, commissionsDone: 0, nemesisKilled: 0 },
+      traits: ["체질내방", "충직함"],
+      learnedArts: starterArtId ? { [starterArtId]: { mastery: 14, equipped: true, awakened: false } } : {},
+      primaryArtId: starterArtId,
+      bonds: {},
+      enlightenmentLogs: [],
+      mentorLegacyId: null
+    };
+    playerSect.resources.reputation += 5;
+    syncHistoryScore(state, playerSect);
+    const conName = getConstitutionInfo(state.characters[id])?.displayName || "특수 체질";
+    const log = pushEventLog(state, null, {
+      type: "constitution_seeker_accepted",
+      importance: 3,
+      refs: { sectIds: [playerSect.id], charIds: [id] },
+      narrative: `${cal} ${year}년 ${seasonText}, '${conName}' 체질을 지닌 ${fullName(state.characters[id])}이(가) ${playerSect.name}의 문하로 정식 입문했다.`
+    });
+    return { ok: true, log };
+  }
+
+  const from = state.sects?.[env.fromSectId];
   if (!from || from.status !== "active") {
     state.world.pendingEnvoy = null;
     return { ok: false, reason: "상대 세력이 더 이상 존재하지 않습니다." };
   }
 
-  // 1) 예물 증정
   if (env.type === "gift") {
     const { silver = 0, herbs = 0, intel = 0 } = env.payload || {};
     if (choiceKey === "reciprocate") {
-      if ((playerSect.resources.silver || 0) < 60) {
-        return { ok: false, reason: "답례품 준비에 필요한 은자(60냥)가 부족합니다." };
-      }
+      if ((playerSect.resources.silver || 0) < 60) return { ok: false, reason: "답례품 준비에 필요한 은자(60냥)가 부족합니다." };
       playerSect.resources.silver = playerSect.resources.silver - 60 + silver;
       playerSect.resources.herbs = (playerSect.resources.herbs || 0) + herbs;
       playerSect.resources.intel = (playerSect.resources.intel || 0) + intel;
@@ -632,7 +821,6 @@ export function resolveEnvoy(state, choiceKey, options = {}) {
     return { ok: true, log };
   }
 
-  // 2) 친선 교류전 초청
   if (env.type === "friendly_invite") {
     state.world.pendingEnvoy = null;
     if (choiceKey === "decline") {
@@ -648,13 +836,13 @@ export function resolveEnvoy(state, choiceKey, options = {}) {
     const matchRes = simulateSectMatch(state, playerSect.id, from.id, {
       mode: "winner_stays",
       friendly: true,
+      juniorOnly: true,
       teamAPlan: options.teamAPlan
     });
     if (!matchRes.ok) return matchRes;
     return { ok: true, matchResult: matchRes, battleKind: "friendly", log: matchRes.log };
   }
 
-  // 3) 혈맹 역제안
   if (env.type === "alliance_offer") {
     state.world.pendingEnvoy = null;
     if (choiceKey === "accept") {
@@ -683,7 +871,6 @@ export function resolveEnvoy(state, choiceKey, options = {}) {
     return { ok: true, log };
   }
 
-  // 4) 비급 교환 역제안
   if (env.type === "art_exchange_offer") {
     state.world.pendingEnvoy = null;
     const { theirArtId, myArtId } = env.payload || {};
@@ -711,7 +898,6 @@ export function resolveEnvoy(state, choiceKey, options = {}) {
     return { ok: true, log };
   }
 
-  // 5) 문파 비무 도전장 (도장 깨기)
   if (env.type === "challenge") {
     state.world.pendingEnvoy = null;
     if (choiceKey === "decline") {
@@ -728,13 +914,14 @@ export function resolveEnvoy(state, choiceKey, options = {}) {
       });
       return { ok: true, log };
     }
+    const juniorOnly = env.payload?.juniorOnly !== false;
     const matchRes = simulateSectMatch(state, playerSect.id, from.id, {
       mode: "winner_stays",
       friendly: false,
+      juniorOnly,
       teamAPlan: options.teamAPlan
     });
     if (!matchRes.ok) return matchRes;
-    // 찾아온 도장 깨기 격퇴 시 추가 명성 보너스
     if (matchRes.winnerSectId === playerSect.id) {
       playerSect.resources.reputation += 10;
       syncHistoryScore(state, playerSect);
@@ -742,7 +929,6 @@ export function resolveEnvoy(state, choiceKey, options = {}) {
     return { ok: true, matchResult: matchRes, battleKind: "match", log: matchRes.log };
   }
 
-  // 6) 강대 세력 자릿세 · 복종 압박
   if (env.type === "extortion") {
     const tribute = env.payload?.tribute || 100;
     if (choiceKey === "pay") {
@@ -776,12 +962,13 @@ export function resolveEnvoy(state, choiceKey, options = {}) {
       });
       return { ok: true, log };
     }
-    // resist_lineup
     state.world.pendingEnvoy = null;
     adjustRelation(playerSect, from, -35);
+    const juniorOnly = env.payload?.juniorOnly !== false;
     const matchRes = simulateSectMatch(state, playerSect.id, from.id, {
       mode: "winner_stays",
       friendly: false,
+      juniorOnly,
       teamAPlan: options.teamAPlan
     });
     if (!matchRes.ok) return matchRes;
@@ -792,7 +979,6 @@ export function resolveEnvoy(state, choiceKey, options = {}) {
     return { ok: true, matchResult: matchRes, battleKind: "match", log: matchRes.log };
   }
 
-  // 7) 약소 세력의 산하 의탁 청원
   if (env.type === "vassal_plea") {
     state.world.pendingEnvoy = null;
     if (choiceKey === "accept") {
@@ -820,7 +1006,6 @@ export function resolveEnvoy(state, choiceKey, options = {}) {
     return { ok: true, log };
   }
 
-  // 8) 혈원 / 무림공적 토벌 산문 습격 (방어전 시 플레이어가 defender -> teamBPlan!)
   if (env.type === "raid") {
     state.world.pendingEnvoy = null;
     if (choiceKey === "appease") {
@@ -838,14 +1023,11 @@ export function resolveEnvoy(state, choiceKey, options = {}) {
       });
       return { ok: true, log };
     }
-    const warRes = simulateSectWar(state, from.id, playerSect.id, {
-      teamBPlan: options.teamAPlan
-    });
+    const warRes = simulateSectWar(state, from.id, playerSect.id, { teamBPlan: options.teamAPlan });
     if (!warRes.ok) return warRes;
     return { ok: true, matchResult: warRes, battleKind: "war", log: warRes.log };
   }
 
-  // 9) 화친 사신
   if (env.type === "peace_envoy") {
     state.world.pendingEnvoy = null;
     if (choiceKey === "accept") {
@@ -877,7 +1059,7 @@ export function resolveEnvoy(state, choiceKey, options = {}) {
 }
 
 // =========================================================
-// 3. 10년 주기 강호 경매장 / 암시장 (개인 신병 · 영약 · 잔결 · 금기 마공 입찰)
+// 3. 10년 주기 강호 경매장 / 암시장
 // =========================================================
 export function openGrandAuction(state, events = []) {
   const year = state.meta.worldYear;
@@ -898,8 +1080,6 @@ export function openGrandAuction(state, events = []) {
   };
 
   const lots = [];
-
-  // 매물 1: 개인 장착 명검/신병 (weapon)
   const wCat = pick(WEAPON_CATEGORIES);
   const wElem = pick(["무", "음", "양", "뢰"]);
   const wPower = clamp(28 + Math.floor(year / 20) * 5 + randInt(0, 14), 28, 72);
@@ -923,7 +1103,6 @@ export function openGrandAuction(state, events = []) {
     status: "open"
   });
 
-  // 매물 2: 보갑 또는 청심 영물 (방어 + 심마 저항)
   const isArmor = Math.random() < 0.5;
   const aType = isArmor ? "armor" : "accessory";
   const aPower = isArmor ? randInt(24, 48) : randInt(16, 32);
@@ -947,7 +1126,6 @@ export function openGrandAuction(state, events = []) {
     status: "open"
   });
 
-  // 매물 3: 천지영약 1주
   const eBase = 360 + Math.min(240, Math.floor(year / 25) * 25);
   const eNpc = pickNpcCeiling(eBase);
   lots.push({
@@ -966,7 +1144,6 @@ export function openGrandAuction(state, events = []) {
     status: "open"
   });
 
-  // 매물 4: 고대 잔결 비급 또는 금기 마공 1권
   const sellForbidden = Math.random() < 0.45;
   if (sellForbidden) {
     const fType = pick(["absorb", "blood", "soul"]);
@@ -978,7 +1155,7 @@ export function openGrandAuction(state, events = []) {
       id: nextId(state, "lot"),
       kind: "forbidden_art",
       title: `암시장 금기 비급 (${REALM_NAMES[fRank]}급 ${fSpec.name})`,
-      desc: `수련 ×${fSpec.speedMult} · 전투력 +${Math.round(fSpec.powerBonus * 100)}% (심마 누적 · 발각 시 무림공적 위험)`,
+      desc: `수련 ×${fSpec.speedMult} · 전투력 +${Math.round(fSpec.powerBonus * 100)}% (심마 누적 · 마교 외 발각 시 무림공적 위험)`,
       artSpec: { rankIndex: fRank, forbiddenType: fType },
       currentBid: fBase,
       minIncrement: 45,
@@ -1047,8 +1224,6 @@ export function placeAuctionBid(state, lotId) {
   }
 
   const nextPrice = lot.highestBidderId ? lot.currentBid + lot.minIncrement : lot.currentBid;
-
-  // 다른 매물에 이미 입찰해 묶여있는 은자 계산
   const reservedSilver = auc.lots
     .filter((l) => l.id !== lot.id && l.highestBidderId === playerSect.id)
     .reduce((sum, l) => sum + l.currentBid, 0);
@@ -1064,7 +1239,6 @@ export function placeAuctionBid(state, lotId) {
   lot.highestBidderId = playerSect.id;
   lot.highestBidderName = playerSect.name;
 
-  // NPC 경쟁 문파 즉시 맞입찰 판정
   let counterBid = false;
   if (lot.npcRivalId && lot.npcMaxBid >= lot.currentBid + lot.minIncrement && Math.random() < 0.72) {
     const rival = state.sects?.[lot.npcRivalId];
@@ -1099,8 +1273,6 @@ export function finalizeAuction(state) {
 
   for (const lot of auc.lots) {
     let winnerSect = lot.highestBidderId ? state.sects?.[lot.highestBidderId] : null;
-
-    // 아무도 입찰 안 한 매물은 NPC 경쟁자가 최저가에 낙찰
     if (!winnerSect && lot.npcRivalId) {
       const rival = state.sects?.[lot.npcRivalId];
       if (rival && rival.status === "active" && (rival.resources.silver || 0) >= lot.currentBid) {
@@ -1188,14 +1360,13 @@ export function finalizeAuction(state) {
 
     if (playerSect && winnerSect.id === playerSect.id) {
       wonByPlayer.push(`${grantedLabel}(${lot.currentBid}냥)`);
-      const log = pushEventLog(state, logs, {
+      pushEventLog(state, logs, {
         type: "auction_won",
         importance: 2,
         refs: { sectIds: [playerSect.id], artIds },
         outcome: { price: lot.currentBid, item: grantedLabel },
         narrative: `${cal} ${year}년 ${seasonText}, 강호 만보경매장에서 ${playerSect.name}이(가) 은자 ${lot.currentBid}냥에 '${grantedLabel}'을(를) 낙찰받았다.`
       });
-      void log;
     }
   }
 
@@ -1212,7 +1383,7 @@ export function finalizeAuction(state) {
 }
 
 // =========================================================
-// 4. 살수문 (혈원 적대 문파 야습 & 플레이어 암살 청부)
+// 4. 살수문 (암살 사망 시 장문인 공석 복구 · 사파 25% 할인 및 페널티 경감)
 // =========================================================
 function tryTriggerAssassinRaid(state, events) {
   const playerSect = getPlayerSect(state);
@@ -1223,7 +1394,6 @@ function tryTriggerAssassinRaid(state, events) {
   );
   if (bloodFoes.length === 0) return false;
 
-  // 조정 우호가 높으면 치안 비호로 암살 확률 감소
   const courtShield = (playerSect.courtFavor || 0) >= 35 ? 0.55 : 1.0;
   if (Math.random() > 0.16 * courtShield) return false;
 
@@ -1293,7 +1463,6 @@ export function resolveAssassinRaid(state, choiceKey, options = {}) {
     return { ok: true, won: true, log };
   }
 
-  // 호위 교전 (출전 지정 호위 무사 또는 대상 본인)
   const slot0 = Array.isArray(options.teamAPlan) && options.teamAPlan.length > 0 ? options.teamAPlan[0] : null;
   let guard = slot0?.charId ? state.characters?.[slot0.charId] : null;
   if (!guard || guard.sectId !== playerSect.id || guard.status !== "active") {
@@ -1304,7 +1473,6 @@ export function resolveAssassinRaid(state, choiceKey, options = {}) {
   state.world.pendingAssassin = null;
   if (!guard) return { ok: false, reason: "맞설 수 있는 활동 문도가 없습니다." };
 
-  // 임시 살수 객체 생성
   const killerId = nextId(state, "char");
   const artId = nextId(state, "art");
   const preset = getCategoryPreset("암기술");
@@ -1388,18 +1556,26 @@ export function resolveAssassinRaid(state, choiceKey, options = {}) {
     }
     syncHistoryScore(state, playerSect);
   } else {
-    // 살수 도주 (재야 영입 불가 상태로 전환)
     killer.status = "retired";
     if (target && target.status !== "dead") {
       if (Math.random() < 0.35) {
         target.status = "dead";
+        target.activity = null;
         target.timeline.deathYear = year;
+        syncSectLeaderVacancy(state, playerSect.id, {
+          formerLeaderId: target.id,
+          formerLeaderName: fullName(target),
+          reason: "살수문 야습 암살"
+        });
       } else {
         target.stats.hp = Math.max(8, Math.round(target.stats.maxHp * 0.22));
         target.status = "injured";
       }
     }
   }
+
+  // 호위자가 장문인이었고 전사한 경우도 안전 동기화
+  syncSectLeaderVacancy(state, playerSect.id);
 
   const revealNote = mastermindRevealed && sponsor ? ` 자객의 품에서 '${sponsor.name}'의 밀서가 발견되어 배후가 탄로 났다!` : "";
   const log = pushEventLog(state, null, {
@@ -1425,28 +1601,19 @@ export function hireAssassinContract(state, targetSectId, targetCharId) {
   if (!playerSect || !targetSect || !target || target.sectId !== targetSect.id || target.status === "dead") {
     return { ok: false, reason: "암살을 청부할 생존 대상이 올바르지 않습니다." };
   }
-  if (playerSect.seclusionLock) {
-    return { ok: false, reason: "문파 봉문 중에는 암살 청부를 진행할 수 없습니다." };
-  }
+  if (playerSect.seclusionLock) return { ok: false, reason: "문파 봉문 중에는 암살 청부를 진행할 수 없습니다." };
 
-  const silverCost = 240 + (target.realm?.rankIndex || 0) * 90;
+  const silverCost = getAssassinContractCost(state, target);
   const intelCost = 2;
-  if ((playerSect.resources.silver || 0) < silverCost) {
-    return { ok: false, reason: `살수문 청부금(${silverCost}냥)이 부족합니다.` };
-  }
-  if ((playerSect.resources.intel || 0) < intelCost) {
-    return { ok: false, reason: `대상 동선 파악에 강호 정보 ${intelCost}가 필요합니다.` };
-  }
+  if ((playerSect.resources.silver || 0) < silverCost) return { ok: false, reason: `살수문 청부금(${silverCost}냥)이 부족합니다.` };
+  if ((playerSect.resources.intel || 0) < intelCost) return { ok: false, reason: `대상 동선 파악에 강호 정보 ${intelCost}가 필요합니다.` };
 
   playerSect.resources.silver -= silverCost;
   playerSect.resources.intel -= intelCost;
 
   const hasEnforcer = Boolean(targetSect.positions?.enforcer && state.characters?.[targetSect.positions.enforcer]?.status !== "dead");
-  const successChance = clamp(
-    0.58 - (target.realm?.rankIndex || 0) * 0.08 - (hasEnforcer ? 0.12 : 0),
-    0.15,
-    0.72
-  );
+  const sapaBonus = playerSect.alignment === "사파" ? 0.08 : 0;
+  const successChance = clamp(0.58 + sapaBonus - (target.realm?.rankIndex || 0) * 0.08 - (hasEnforcer ? 0.12 : 0), 0.15, 0.78);
   const success = Math.random() < successChance;
   const exposed = Math.random() < (success ? 0.25 : 0.45);
 
@@ -1459,23 +1626,36 @@ export function hireAssassinContract(state, targetSectId, targetCharId) {
   if (success) {
     if (Math.random() < 0.62) {
       target.status = "dead";
+      target.activity = null;
       target.timeline.deathYear = year;
       killed = true;
+      syncSectLeaderVacancy(state, targetSect.id, {
+        formerLeaderId: target.id,
+        formerLeaderName: tName,
+        reason: "살수문 암살"
+      });
     } else {
       target.stats.hp = Math.max(8, Math.round(target.stats.maxHp * 0.18));
       target.status = "injured";
       target.crippled = Math.random() < 0.35;
+      if (target.crippled) {
+        syncSectLeaderVacancy(state, targetSect.id, {
+          formerLeaderId: target.id,
+          formerLeaderName: tName,
+          reason: "단전 파괴"
+        });
+      }
     }
   }
 
   if (exposed) {
     playerSect.relations[targetSect.id] = -100;
     targetSect.relations[playerSect.id] = -100;
-    playerSect.resources.reputation = Math.max(0, playerSect.resources.reputation - 30);
-    if (playerSect.alignment === "정파") {
-      for (const other of getActiveNpcSects(state)) {
-        if (other.alignment === "정파") adjustRelation(playerSect, other, -18);
-      }
+    const repLoss = playerSect.alignment === "정파" ? 40 : playerSect.alignment === "사파" || playerSect.alignment === "마교" ? 15 : 28;
+    playerSect.resources.reputation = Math.max(0, playerSect.resources.reputation - repLoss);
+    const orthodoxDrop = playerSect.alignment === "정파" ? -24 : -8;
+    for (const other of getActiveNpcSects(state)) {
+      if (other.alignment === "정파") adjustRelation(playerSect, other, orthodoxDrop);
     }
     syncHistoryScore(state, playerSect);
   }
@@ -1495,7 +1675,7 @@ export function hireAssassinContract(state, targetSectId, targetCharId) {
 }
 
 // =========================================================
-// 5. 관무불가침 & 조정(관부) 특무기관 개입
+// 5. 조정(관부) 특무기관 개입
 // =========================================================
 function triggerCourtIntervention(state, events) {
   const playerSect = getPlayerSect(state);
@@ -1574,9 +1754,7 @@ export function resolveCourtEdict(state, choiceKey) {
 
   if (choiceKey === "bribe") {
     const cost = (edict.silverDemand || 200) + 60;
-    if ((playerSect.resources.silver || 0) < cost) {
-      return { ok: false, reason: `뇌물에 필요한 은자(${cost}냥)가 부족합니다.` };
-    }
+    if ((playerSect.resources.silver || 0) < cost) return { ok: false, reason: `뇌물에 필요한 은자(${cost}냥)가 부족합니다.` };
     playerSect.resources.silver -= cost;
     playerSect.courtFavor = clamp((playerSect.courtFavor || 0) + 10, -100, 100);
     state.world.pendingCourt = null;
@@ -1612,9 +1790,9 @@ export function resolveCourtEdict(state, choiceKey) {
     return { ok: true, log };
   }
 
-  // refuse
   playerSect.courtFavor = clamp((playerSect.courtFavor || 0) - 25, -100, 100);
-  playerSect.resources.reputation += edict.kind === "rebel_suppression" ? 18 : 16;
+  const repGain = Math.round((edict.kind === "rebel_suppression" ? 18 : 16) * getAlignmentRule(playerSect).repGainMult);
+  playerSect.resources.reputation += repGain;
   const fine = Math.min(playerSect.resources.silver || 0, 70);
   playerSect.resources.silver -= fine;
   syncHistoryScore(state, playerSect);
