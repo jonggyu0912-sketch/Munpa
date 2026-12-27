@@ -6,14 +6,21 @@ import {
   CONSTITUTIONS,
   STYLE_TAGS,
   ELEMENT_TAGS,
+  FORBIDDEN_ART_TYPES,
   normalizeArtCategory,
   getCategoryPreset,
   isCenturyGeniusChar,
   getTalentInfo,
-  getConstitutionInfo
+  getConstitutionInfo,
+  calculateSectHistoryBreakdown
 } from "./realmRules.js";
+import {
+  generateMartialArtName,
+  generateEvolvedArtName,
+  generateArtMoves
+} from "./naming.js";
 
-export const CURRENT_SCHEMA_VERSION = 4;
+export const CURRENT_SCHEMA_VERSION = 5;
 
 const STORAGE_KEY = "wuxia_sect_state_v2";
 const BACKUP_STORAGE_KEY = "wuxia_sect_state_v2_backup";
@@ -22,6 +29,10 @@ const COMPOUND_SURNAMES = ["남궁", "제갈", "황보", "모용", "사마", "�
 const VALID_POLICIES = new Set(["balanced", "strict", "mercantile", "chivalrous", "secluded"]);
 const VALID_INTEGRITY = new Set(["intact", "fragmented", "lost", "draft"]);
 const VALID_BOND_TYPES = new Set(["sworn", "lover", "rival", "respect", "nemesis"]);
+const VALID_GEAR_TYPES = new Set(["weapon", "armor", "accessory"]);
+const VALID_POSITION_KEYS = ["enforcer", "instructor", "librarian", "steward"];
+
+const LEGACY_UGLY_ART_REGEX = /(^개량|입문심법|기초심법|독존|\d+식$)/;
 
 function isPlainObject(val) {
   return Boolean(val) && typeof val === "object" && !Array.isArray(val);
@@ -78,7 +89,7 @@ function sanitizeConstitution(raw) {
 }
 
 // =========================================================
-// 1. 스키마 마이그레이션 및 무결성 정제 (v1~v3 -> v4 자동 호환)
+// 1. 스키마 마이그레이션 및 무결성 정제 (v1~v4 -> v5 자동 호환)
 // =========================================================
 export function migrateAndSanitizeState(raw) {
   if (!isPlainObject(raw)) {
@@ -101,10 +112,10 @@ export function migrateAndSanitizeState(raw) {
   state.meta.turn = Math.max(1, Math.floor(toFiniteNumber(state.meta.turn, 1)));
   state.meta.savedAt = state.meta.savedAt || new Date().toISOString();
 
-  // 2) world 블록 정규화
+  // 2) world 블록 정규화 (v5 사신 · 경매장 · 조정 · 살수문 포함)
   if (!isPlainObject(state.world)) {
     state.world = template.world;
-    warnings.push("구버전 세이브를 v4 세계관 구조로 마이그레이션했습니다.");
+    warnings.push("구버전 세이브를 v5 세계관 구조로 마이그레이션했습니다.");
   } else {
     const tplDim = template.world.dimension;
     if (isPlainObject(state.world.dimension)) {
@@ -178,21 +189,21 @@ export function migrateAndSanitizeState(raw) {
         }
       : { lastHeldYear: 0, pending: null, history: [] };
 
-    state.world.pendingSecretRealm = isPlainObject(state.world.pendingSecretRealm)
-      ? state.world.pendingSecretRealm
-      : null;
-    state.world.pendingDiplomacy = isPlainObject(state.world.pendingDiplomacy)
-      ? state.world.pendingDiplomacy
-      : null;
-    state.world.pendingSuccession = isPlainObject(state.world.pendingSuccession)
-      ? state.world.pendingSuccession
-      : null;
-    state.world.pendingSectEvent = isPlainObject(state.world.pendingSectEvent)
-      ? state.world.pendingSectEvent
-      : null;
-    state.world.pendingCommissionDilemma = isPlainObject(state.world.pendingCommissionDilemma)
-      ? state.world.pendingCommissionDilemma
-      : null;
+    state.world.pendingSecretRealm = isPlainObject(state.world.pendingSecretRealm) ? state.world.pendingSecretRealm : null;
+    state.world.pendingDiplomacy = isPlainObject(state.world.pendingDiplomacy) ? state.world.pendingDiplomacy : null;
+    state.world.pendingSuccession = isPlainObject(state.world.pendingSuccession) ? state.world.pendingSuccession : null;
+    state.world.pendingSectEvent = isPlainObject(state.world.pendingSectEvent) ? state.world.pendingSectEvent : null;
+    state.world.pendingCommissionDilemma = isPlainObject(state.world.pendingCommissionDilemma) ? state.world.pendingCommissionDilemma : null;
+
+    // v5 양방향 외교 · 경매장 · 조정 · 살수문
+    state.world.pendingEnvoy = isPlainObject(state.world.pendingEnvoy) ? state.world.pendingEnvoy : null;
+    state.world.lastEnvoyTurn = Math.max(0, Math.floor(toFiniteNumber(state.world.lastEnvoyTurn, 0)));
+    state.world.pendingAuction = isPlainObject(state.world.pendingAuction) ? state.world.pendingAuction : null;
+    state.world.lastAuctionYear = Math.max(0, Math.floor(toFiniteNumber(state.world.lastAuctionYear, 0)));
+    state.world.pendingCourt = isPlainObject(state.world.pendingCourt) ? state.world.pendingCourt : null;
+    state.world.lastCourtYear = Math.max(0, Math.floor(toFiniteNumber(state.world.lastCourtYear, 0)));
+    state.world.pendingAssassin = isPlainObject(state.world.pendingAssassin) ? state.world.pendingAssassin : null;
+    state.world.lastAssassinTurn = Math.max(0, Math.floor(toFiniteNumber(state.world.lastAssassinTurn, 0)));
 
     state.world.activeCrisis = isPlainObject(state.world.activeCrisis) ? state.world.activeCrisis : null;
     state.world.crisisHistory = Array.isArray(state.world.crisisHistory) ? state.world.crisisHistory : [];
@@ -213,9 +224,10 @@ export function migrateAndSanitizeState(raw) {
   state.martialArts = isPlainObject(state.martialArts) ? state.martialArts : {};
   state.legacies = isPlainObject(state.legacies) ? state.legacies : {};
   state.relics = isPlainObject(state.relics) ? state.relics : {};
+  state.gears = isPlainObject(state.gears) ? state.gears : {};
   state.chronicle = Array.isArray(state.chronicle) ? state.chronicle : [];
 
-  // 4) 문파(sects) 필드 정규화
+  // 4) 문파(sects) 필드 정규화 (v5 봉문 · 4대 보직 · 무림공적 · 조정 우호 · 개인 신병 창고)
   const fallbackRegionId = Object.keys(state.world.regions)[0] || "reg_01";
   for (const [id, s] of Object.entries(state.sects)) {
     if (!isPlainObject(s)) {
@@ -238,6 +250,26 @@ export function migrateAndSanitizeState(raw) {
     s.vassalIds = Array.isArray(s.vassalIds) ? Array.from(new Set(s.vassalIds)) : [];
     s.pacts = isPlainObject(s.pacts) ? s.pacts : {};
     s.relicIds = Array.isArray(s.relicIds) ? Array.from(new Set(s.relicIds)) : [];
+    s.ownedGearIds = Array.isArray(s.ownedGearIds) ? Array.from(new Set(s.ownedGearIds)) : [];
+
+    const rawPos = isPlainObject(s.positions) ? s.positions : {};
+    s.positions = {
+      enforcer: rawPos.enforcer || null,
+      instructor: rawPos.instructor || null,
+      librarian: rawPos.librarian || null,
+      steward: rawPos.steward || null
+    };
+
+    s.seclusionLock = isPlainObject(s.seclusionLock) && toFiniteNumber(s.seclusionLock.endsYear, 0) >= state.meta.worldYear
+      ? {
+          startedYear: Math.max(1, Math.floor(toFiniteNumber(s.seclusionLock.startedYear, state.meta.worldYear))),
+          endsYear: Math.max(state.meta.worldYear, Math.floor(toFiniteNumber(s.seclusionLock.endsYear, state.meta.worldYear))),
+          years: Math.max(1, Math.floor(toFiniteNumber(s.seclusionLock.years, 3)))
+        }
+      : null;
+
+    s.publicEnemy = Boolean(s.publicEnemy);
+    s.courtFavor = Math.min(100, Math.max(-100, Math.round(toFiniteNumber(s.courtFavor, 0))));
     s.nextJoinOrder = Math.max(1, Math.floor(toFiniteNumber(s.nextJoinOrder, 1)));
     s.commissionsDoneThisTurn = Math.max(0, Math.floor(toFiniteNumber(s.commissionsDoneThisTurn, 0)));
     s.schismDoctrine = isPlainObject(s.schismDoctrine) ? s.schismDoctrine : null;
@@ -324,7 +356,7 @@ export function migrateAndSanitizeState(raw) {
     );
   }
 
-  // 5) 신물(relics) 정규화 및 문파 참조 동기화
+  // 5) 신물(relics) & 개인 신병(gears) 정규화 및 동기화
   for (const [id, r] of Object.entries(state.relics)) {
     if (!isPlainObject(r)) {
       delete state.relics[id];
@@ -349,14 +381,34 @@ export function migrateAndSanitizeState(raw) {
     }
   }
 
-  // 6) 무공(martialArts) 17계열 · 묘리 · 속성 · 초고(draft) 정규화
+  for (const [id, g] of Object.entries(state.gears)) {
+    if (!isPlainObject(g)) {
+      delete state.gears[id];
+      continue;
+    }
+    g.id = g.id || id;
+    g.name = g.name || "명검";
+    g.gearType = VALID_GEAR_TYPES.has(g.gearType) ? g.gearType : "weapon";
+    g.weaponCategory = g.weaponCategory ? normalizeArtCategory(g.weaponCategory) : null;
+    g.element = ELEMENT_TAGS.includes(g.element) ? g.element : "무";
+    g.powerBonus = Math.max(5, Math.round(toFiniteNumber(g.powerBonus, 30)));
+    g.demonResist = Math.max(0, Math.round(toFiniteNumber(g.demonResist, 0)));
+    g.ownerSectId = g.ownerSectId && state.sects[g.ownerSectId]?.status === "active" ? g.ownerSectId : null;
+    g.equippedCharId = g.equippedCharId && state.characters[g.equippedCharId]?.status !== "dead" ? g.equippedCharId : null;
+    g.acquiredYear = Math.max(1, Math.floor(toFiniteNumber(g.acquiredYear, state.meta.worldYear)));
+    g.lore = g.lore || "";
+  }
+
+  // 6) 무공(martialArts) 17계열 · 묘리 · 속성 · 금기 마공 · 구버전 촌스러운 이름 자동 세탁
+  const usedArtNames = new Set(Object.values(state.martialArts || {}).map((a) => a?.name).filter(Boolean));
+  let renamedUglyCount = 0;
+
   for (const [id, a] of Object.entries(state.martialArts)) {
     if (!isPlainObject(a)) {
       delete state.martialArts[id];
       continue;
     }
     a.id = a.id || id;
-    a.name = a.name || "무명비급";
     const normCat = normalizeArtCategory(a.category || "내가심법");
     const preset = getCategoryPreset(normCat);
     a.category = normCat;
@@ -364,6 +416,9 @@ export function migrateAndSanitizeState(raw) {
     a.element = ELEMENT_TAGS.includes(a.element) ? a.element : normCat === "독공" ? "독" : "무";
     a.rankIndex = Math.min(7, Math.max(0, Math.floor(toFiniteNumber(a.rankIndex, 0))));
     a.integrity = VALID_INTEGRITY.has(a.integrity) ? a.integrity : "intact";
+    a.isForbidden = Boolean(a.isForbidden);
+    a.forbiddenType = a.isForbidden && FORBIDDEN_ART_TYPES[a.forbiddenType] ? a.forbiddenType : a.isForbidden ? "blood" : null;
+    a.discoveredByWorld = Boolean(a.discoveredByWorld);
     a.originSectId = a.originSectId && state.sects[a.originSectId] ? a.originSectId : null;
     a.creatorId = a.creatorId ?? null;
     a.createdYear = Math.max(1, Math.floor(toFiniteNumber(a.createdYear, 1)));
@@ -389,9 +444,52 @@ export function migrateAndSanitizeState(raw) {
         : preset.weakTags
     };
 
+    // 구버전 기계적 작명('개량 ~ 2식', '~입문심법' 등) 자동 정통 무협명 세탁
+    a.name = a.name || "청운심결";
+    if (srcVersion < 5 && LEGACY_UGLY_ART_REGEX.test(a.name)) {
+      const parentArt = a.evolution.parentArtId ? state.martialArts[a.evolution.parentArtId] : null;
+      const newName = parentArt
+        ? generateEvolvedArtName({
+            parentArt,
+            styleTag: a.styleTag,
+            element: a.element,
+            rankIndex: a.rankIndex,
+            generation: a.evolution.generation,
+            keywords: a.evolution.keywords,
+            pool: state.world.namingPool,
+            usedNames: usedArtNames
+          })
+        : generateMartialArtName({
+            category: a.category,
+            styleTag: a.styleTag,
+            element: a.element,
+            rankIndex: a.rankIndex,
+            keywords: a.evolution.keywords,
+            isForbidden: a.isForbidden,
+            forbiddenType: a.forbiddenType || "blood",
+            pool: state.world.namingPool,
+            usedNames: usedArtNames
+          });
+      usedArtNames.add(newName);
+      a.name = a.integrity === "draft" ? `${newName}(초고)` : newName;
+      renamedUglyCount += 1;
+    }
+
+    const rawMoves = Array.isArray(a.lore?.moves) ? a.lore.moves : [];
+    const hasGenericMoves = rawMoves.length === 0 || rawMoves.some((m) => /^(제\d초|초식|중식|종식|개량초식)$/.test(String(m)));
     a.lore = {
       summary: a.lore?.summary || "",
-      moves: Array.isArray(a.lore?.moves) ? a.lore.moves : []
+      moves: hasGenericMoves
+        ? generateArtMoves({
+            artName: a.name,
+            category: a.category,
+            styleTag: a.styleTag,
+            element: a.element,
+            isForbidden: a.isForbidden,
+            forbiddenType: a.forbiddenType || "blood",
+            count: 3
+          })
+        : rawMoves
     };
     a.enlightenmentNotes = Array.isArray(a.enlightenmentNotes) ? a.enlightenmentNotes.slice(-12) : [];
     if (a.detailedLore && !isPlainObject(a.detailedLore)) {
@@ -399,7 +497,7 @@ export function migrateAndSanitizeState(raw) {
     }
   }
 
-  // 7) 인물(characters) 필드 정규화 (재능 · 체질 · 운 · 배분 · 주력무공 · 인연 · 깨달음)
+  // 7) 인물(characters) 필드 정규화 (v5 심마 · 연승 · 개인 신병 · 폐인 포함)
   for (const [id, c] of Object.entries(state.characters)) {
     if (!isPlainObject(c)) {
       delete state.characters[id];
@@ -422,6 +520,7 @@ export function migrateAndSanitizeState(raw) {
     c.origin = c.origin || (c.sectId ? "문파입문" : "재야무인");
     c.role = c.role || (c.sectId ? "내문제자" : "무소속");
     c.status = c.status || "active";
+    c.crippled = Boolean(c.crippled);
     c.traits = Array.isArray(c.traits) ? c.traits : [];
 
     c.talentGrade = inferTalentGradeFromLegacy(c);
@@ -435,6 +534,11 @@ export function migrateAndSanitizeState(raw) {
     c.constitution = sanitizeConstitution(c.constitution);
     c.fortune = Math.min(100, Math.max(1, Math.floor(toFiniteNumber(c.fortune, 50))));
     c.ambition = Math.min(100, Math.max(0, Math.floor(toFiniteNumber(c.ambition, 50))));
+    c.innerDemon = Math.min(100, Math.max(0, Math.round(toFiniteNumber(c.innerDemon, 0))));
+    c.winStreak = Math.max(0, Math.floor(toFiniteNumber(c.winStreak, 0)));
+    c.gearIds = Array.isArray(c.gearIds)
+      ? Array.from(new Set(c.gearIds.filter((gid) => Boolean(state.gears[gid]))))
+      : [];
 
     if (!c.recruitType) {
       if (c.origin === "개파조사") c.recruitType = "founder";
@@ -491,7 +595,8 @@ export function migrateAndSanitizeState(raw) {
     c.agingDecay = Math.max(0, toFiniteNumber(c.agingDecay, 0));
     c.feats = {
       duelsWon: Math.max(0, Math.floor(toFiniteNumber(c.feats?.duelsWon, 0))),
-      commissionsDone: Math.max(0, Math.floor(toFiniteNumber(c.feats?.commissionsDone, 0)))
+      commissionsDone: Math.max(0, Math.floor(toFiniteNumber(c.feats?.commissionsDone, 0))),
+      nemesisKilled: Math.max(0, Math.floor(toFiniteNumber(c.feats?.nemesisKilled, 0)))
     };
 
     const cleanArts = {};
@@ -507,7 +612,6 @@ export function migrateAndSanitizeState(raw) {
     }
     c.learnedArts = cleanArts;
 
-    // primaryArtId 유효성 보정
     if (c.primaryArtId && (!c.learnedArts[c.primaryArtId] || !c.learnedArts[c.primaryArtId].equipped)) {
       c.primaryArtId = null;
     }
@@ -526,7 +630,7 @@ export function migrateAndSanitizeState(raw) {
     }
   }
 
-  // 7-B) 사부 참조 · 인물 관계망 참조 정제
+  // 7-B) 사부 · 인연 · 개인 신병 · 보직 참조 정제
   for (const c of Object.values(state.characters)) {
     if (c.masterId && !state.characters[c.masterId]) {
       c.masterId = null;
@@ -543,7 +647,32 @@ export function migrateAndSanitizeState(raw) {
     c.bonds = cleanBonds;
   }
 
-  // 7-C) 구버전 세이브용 배분(absGen) 및 입문 순서(joinOrder) 자동 역산 복구
+  // gears <-> sects / characters 양방향 정합성 동기화
+  for (const s of Object.values(state.sects)) {
+    s.ownedGearIds = s.ownedGearIds.filter((gid) => state.gears[gid] && state.gears[gid].ownerSectId === s.id);
+    for (const pKey of VALID_POSITION_KEYS) {
+      const cid = s.positions[pKey];
+      const holder = cid ? state.characters[cid] : null;
+      if (!holder || holder.sectId !== s.id || holder.status === "dead") {
+        s.positions[pKey] = null;
+      }
+    }
+  }
+  for (const g of Object.values(state.gears)) {
+    if (g.ownerSectId && state.sects[g.ownerSectId] && !state.sects[g.ownerSectId].ownedGearIds.includes(g.id)) {
+      state.sects[g.ownerSectId].ownedGearIds.push(g.id);
+    }
+    if (g.equippedCharId) {
+      const holder = state.characters[g.equippedCharId];
+      if (!holder || holder.status === "dead" || (g.ownerSectId && holder.sectId !== g.ownerSectId)) {
+        g.equippedCharId = null;
+      } else if (!holder.gearIds.includes(g.id)) {
+        holder.gearIds.push(g.id);
+      }
+    }
+  }
+
+  // 7-C) 배분(absGen) · 입문 순서(joinOrder) 역산 복구 & 새 역사 점수 일괄 동기화
   for (const sect of Object.values(state.sects)) {
     const sectMembers = Object.values(state.characters)
       .filter((c) => c.sectId === sect.id)
@@ -565,7 +694,6 @@ export function migrateAndSanitizeState(raw) {
     }
     sect.nextJoinOrder = Math.max(sect.nextJoinOrder, maxOrder + 1);
 
-    // 개파조사 및 수장 기준 절대 세대(absGen) 역산
     const founder = sect.lineage?.founderId ? state.characters[sect.lineage.founderId] : null;
     if (founder && founder.absGen === null) founder.absGen = 0;
 
@@ -574,7 +702,6 @@ export function migrateAndSanitizeState(raw) {
       leader.absGen = Math.max(0, (sect.lineage?.generationCount || 1) - 1);
     }
 
-    // 사부 계보를 따라 2회 패스로 absGen 전파 (외부 객경은 사부 없으면 null 유지)
     for (let pass = 0; pass < 3; pass++) {
       for (const m of sectMembers) {
         if (m.absGen !== null) continue;
@@ -589,9 +716,12 @@ export function migrateAndSanitizeState(raw) {
         m.absGen = m.id === sect.leaderId ? baseGen : baseGen + 1;
       }
     }
+
+    // 새 역사 점수 공식으로 재동기화
+    sect.historyScore = calculateSectHistoryBreakdown(state, sect).total;
   }
 
-  // 8) 천하제일문파 · 거점 점유 · 유적 참조 검증 및 ID 시퀀스 재동기화
+  // 8) 천하제일문파 · 거점 점유 · ID 시퀀스 재동기화
   if (state.world.supremeSect && !state.sects[state.world.supremeSect.sectId]) {
     state.world.supremeSect = null;
   }
@@ -609,6 +739,7 @@ export function migrateAndSanitizeState(raw) {
     ...Object.keys(state.martialArts),
     ...Object.keys(state.legacies),
     ...Object.keys(state.relics),
+    ...Object.keys(state.gears),
     ...Object.keys(state.world.ruins),
     ...state.world.commissions.map((c) => c?.id),
     ...state.world.namedOrders.map((o) => o?.id),
@@ -618,6 +749,10 @@ export function migrateAndSanitizeState(raw) {
     state.world.pendingSecretRealm?.id,
     state.world.pendingDiplomacy?.id,
     state.world.pendingSectEvent?.id,
+    state.world.pendingEnvoy?.id,
+    state.world.pendingAuction?.id,
+    state.world.pendingCourt?.id,
+    state.world.pendingAssassin?.id,
     state.world.activeCrisis?.id,
     ...state.world.crisisHistory.map((c) => c?.id),
     ...state.chronicle.map((l) => l?.id)
@@ -628,8 +763,9 @@ export function migrateAndSanitizeState(raw) {
   state.meta.seq = maxSeq;
   state.meta.schemaVersion = CURRENT_SCHEMA_VERSION;
 
-  if (srcVersion < 4) {
-    warnings.push("기존 세이브를 v4(재능 6등급·체질 12종·17계열 무공·배분 계보·인물 관계망)로 자동 변환했습니다.");
+  if (srcVersion < 5) {
+    const renameNote = renamedUglyCount > 0 ? ` 기계적 무공명 ${renamedUglyCount}종을 정통 무협명으로 정리했습니다.` : "";
+    warnings.push(`기존 세이브를 v5(양방향 외교·봉문·보직·전공·파문·마공·심마·합격진·반로환동·경매장·살수문·조정)로 변환했습니다.${renameNote}`);
   }
 
   return { ok: true, state, warnings };
@@ -836,6 +972,7 @@ export function queryCompendium(state, filters = {}) {
         joinOrder: c.joinOrder,
         loyalty: c.loyalty,
         masterId: c.masterId,
+        innerDemon: c.innerDemon || 0,
         talentGrade: talent.id,
         talentName: talent.name,
         constitutionName: con ? con.displayName : null,
@@ -878,6 +1015,7 @@ export function queryCompendium(state, filters = {}) {
       if (category === "founder" && !item.isFounder) return false;
       if (category === "leader" && !item.isLeader) return false;
       if (category === "peakMaster" && !item.isPeakMaster) return false;
+      if (category === "titled" && !item.title) return false;
 
       if (q) {
         const haystack = [
