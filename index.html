@@ -16,6 +16,7 @@
       --accent-soft: rgba(197, 159, 89, 0.14);
       --jade: #4ea88a;
       --danger: #d95d5d;
+      --crimson: #b83a4b;
       --info: #5d9bd9;
       --purple: #9e7bd9;
       --amber: #d99b4e;
@@ -84,6 +85,11 @@
     .btn-purple {
       border-color: var(--purple);
       color: #d4c0f7;
+    }
+
+    .btn-amber {
+      border-color: var(--amber);
+      color: #f2c98e;
     }
 
     .btn-sm {
@@ -191,7 +197,7 @@
 
     .resource-strip {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
       gap: 8px;
       margin-bottom: 12px;
     }
@@ -320,6 +326,31 @@
       border-color: var(--danger);
       color: #f5b3b3;
     }
+    .badge-forbidden {
+      background: rgba(184, 58, 75, 0.22);
+      border-color: #d95d5d;
+      color: #ffbbbb;
+    }
+    .badge-demon {
+      background: rgba(140, 44, 72, 0.22);
+      border-color: #c9587a;
+      color: #f6b6ca;
+    }
+    .badge-pos {
+      background: rgba(78, 168, 138, 0.16);
+      border-color: var(--jade);
+      color: #a6ead2;
+    }
+    .badge-gear {
+      background: rgba(93, 155, 217, 0.16);
+      border-color: var(--info);
+      color: #b7d7f7;
+    }
+    .badge-formation {
+      background: rgba(197, 159, 89, 0.20);
+      border-color: var(--accent);
+      color: #f4d898;
+    }
     .badge-genius {
       background: rgba(197, 159, 89, 0.24);
       border-color: #e6c57a;
@@ -355,6 +386,11 @@
       border-color: rgba(158, 123, 217, 0.55);
     }
 
+    .item-card.forbidden-card {
+      border-color: rgba(217, 93, 93, 0.55);
+      background: rgba(184, 58, 75, 0.08);
+    }
+
     .row {
       display: flex;
       flex-wrap: wrap;
@@ -371,7 +407,52 @@
       margin-top: 8px;
     }
 
-    /* 배분 그룹 헤더 (태상 · 장문 · 일대 · 이대 · 삼대 · 객경) */
+    /* 역사 점수 항목별 산출 내역 */
+    .history-breakdown-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(126px, 1fr));
+      gap: 6px;
+      margin-top: 8px;
+    }
+
+    .history-breakdown-item {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 6px 8px;
+    }
+
+    .history-breakdown-item .hb-label {
+      font-size: 11px;
+      color: var(--muted);
+      display: block;
+    }
+
+    .history-breakdown-item .hb-val {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--accent);
+    }
+
+    .history-breakdown-item .hb-sub {
+      font-size: 11px;
+      color: var(--muted);
+      display: block;
+      margin-top: 1px;
+    }
+
+    /* 4대 핵심 보직 그리드 */
+    .positions-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    @media (max-width: 680px) {
+      .positions-grid { grid-template-columns: 1fr; }
+    }
+
+    /* 배분 그룹 헤더 */
     .hierarchy-group {
       margin-bottom: 14px;
     }
@@ -401,7 +482,7 @@
       color: var(--muted);
     }
 
-    /* 이벤트 · 위기 · 대회 · 비경 · 외교 · 후계 · 의뢰 선택지 · 문파 사건 배너 */
+    /* 이벤트 · 위기 · 사신 · 경매장 · 살수문 · 조정 · 봉문 배너 */
     .alert-panel {
       border-color: var(--danger);
       background: rgba(217, 93, 93, 0.08);
@@ -420,6 +501,36 @@
     .dip-panel {
       border-color: var(--info);
       background: rgba(93, 155, 217, 0.09);
+    }
+
+    .envoy-panel {
+      border-color: #6ba8e5;
+      background: linear-gradient(135deg, rgba(93, 155, 217, 0.14) 0%, rgba(24, 28, 32, 0.96) 80%);
+    }
+
+    .envoy-panel.hostile {
+      border-color: var(--danger);
+      background: linear-gradient(135deg, rgba(217, 93, 93, 0.16) 0%, rgba(24, 28, 32, 0.96) 80%);
+    }
+
+    .auction-panel {
+      border-color: #d9a44e;
+      background: linear-gradient(135deg, rgba(217, 164, 78, 0.15) 0%, rgba(24, 28, 32, 0.96) 80%);
+    }
+
+    .assassin-panel {
+      border-color: #c94c62;
+      background: linear-gradient(135deg, rgba(184, 58, 75, 0.20) 0%, rgba(18, 20, 24, 0.98) 80%);
+    }
+
+    .court-panel {
+      border-color: #8f7fd9;
+      background: linear-gradient(135deg, rgba(143, 127, 217, 0.15) 0%, rgba(24, 28, 32, 0.96) 80%);
+    }
+
+    .seclusion-lock-panel {
+      border-color: var(--jade);
+      background: rgba(78, 168, 138, 0.12);
     }
 
     .succession-panel {
@@ -510,7 +621,7 @@
       background: var(--danger);
     }
 
-    /* SVG 고지도형 강호여지도 + 외교선 + 유적 마커 */
+    /* SVG 고지도형 강호여지도 */
     .map-canvas {
       position: relative;
       width: 100%;
@@ -629,7 +740,7 @@
       vertical-align: middle;
     }
 
-    /* 표 (모바일 가로 스크롤 및 셀 겹침 방지) */
+    /* 표 */
     .table-wrap {
       width: 100%;
       overflow-x: auto;
@@ -814,7 +925,7 @@
       gap: 6px;
     }
 
-    /* 출전 편성 모달 전용 레이아웃 */
+    /* 출전 편성 모달 · 합격진 배너 · 경매장 카드 */
     .lineup-grid {
       display: grid;
       grid-template-columns: 1fr 1.25fr;
@@ -854,6 +965,28 @@
       flex-wrap: wrap;
       gap: 5px;
       font-size: 11px;
+    }
+
+    .formation-banner {
+      background: rgba(197, 159, 89, 0.14);
+      border: 1px solid var(--accent);
+      border-radius: 6px;
+      padding: 8px 11px;
+      margin-bottom: 10px;
+      font-size: 12.5px;
+      color: #f3dba4;
+    }
+
+    .auction-lot-card {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 11px 12px;
+    }
+
+    .auction-lot-card.leading {
+      border-color: var(--jade);
+      background: rgba(78, 168, 138, 0.08);
     }
 
     /* 모달 */
@@ -1099,7 +1232,7 @@
     </div>
   </div>
 
-  <!-- 전투 전 출전 편성 모달 (인원 · 순서 · 주력 무공 · 상성/인연 정찰) -->
+  <!-- 전투 전 출전 편성 모달 (인원 · 순서 · 주력 무공 · 사형제 합격진 · 상성 정찰) -->
   <div class="modal-backdrop" id="lineup-modal">
     <div class="modal-box modal-wide">
       <div class="panel-head">
@@ -1110,6 +1243,20 @@
         <button class="btn-sm" data-action="close-lineup">취소</button>
       </div>
       <div id="lineup-modal-body"></div>
+    </div>
+  </div>
+
+  <!-- 10년 주기 강호 만보경매장 입찰 모달 -->
+  <div class="modal-backdrop" id="auction-modal">
+    <div class="modal-box modal-wide">
+      <div class="panel-head">
+        <div style="min-width:0;">
+          <h2 class="panel-title" id="auction-modal-title">강호 만보경매장</h2>
+          <div class="small muted" id="auction-modal-subtitle"></div>
+        </div>
+        <button class="btn-sm" data-action="close-auction">닫기</button>
+      </div>
+      <div id="auction-modal-body"></div>
     </div>
   </div>
 
