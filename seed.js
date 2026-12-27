@@ -6,8 +6,14 @@ import {
   getCategoryPreset,
   normalizeArtCategory,
   rollTalentGrade,
-  rollConstitution
+  rollConstitution,
+  calculateSectHistoryBreakdown
 } from "./realmRules.js";
+import {
+  generateMartialArtName,
+  generateArtMoves,
+  sanitizeArtName
+} from "./naming.js";
 
 const VALID_ORG_TYPES = ["문파", "세가", "방파", "교단"];
 const VALID_ALIGNMENTS = ["정파", "중립", "사파", "마교"];
@@ -168,7 +174,7 @@ function createStarterCommissions(state, startRegionId) {
       reqRank: 0,
       targetPower: 165,
       silverReward: 24,
-      repReward: 3,
+      repReward: 0,
       herbReward: 2,
       intelReward: 1,
       riskLevel: "낮음",
@@ -183,7 +189,7 @@ function createStarterCommissions(state, startRegionId) {
       reqRank: 0,
       targetPower: 240,
       silverReward: 52,
-      repReward: 6,
+      repReward: 2,
       herbReward: 0,
       intelReward: 1,
       riskLevel: "보통",
@@ -198,7 +204,7 @@ function createStarterCommissions(state, startRegionId) {
       reqRank: 0,
       targetPower: 210,
       silverReward: 38,
-      repReward: 5,
+      repReward: 2,
       herbReward: 1,
       intelReward: 2,
       riskLevel: "보통",
@@ -213,7 +219,7 @@ function createStarterCommissions(state, startRegionId) {
       reqRank: 1,
       targetPower: 350,
       silverReward: 82,
-      repReward: 11,
+      repReward: 7,
       herbReward: 1,
       intelReward: 1,
       riskLevel: "높음",
@@ -224,7 +230,7 @@ function createStarterCommissions(state, startRegionId) {
 }
 
 // =========================================================
-// 1. 강호력 1년 이차원 무림 초기 상태 생성 (스 schema v4)
+// 1. 강호력 1년 이차원 무림 초기 상태 생성 (스키마 v5)
 // =========================================================
 export function createInitialState(options = {}) {
   const dim = structuredClone(pick(ALT_DIMENSION_PRESETS));
@@ -234,7 +240,7 @@ export function createInitialState(options = {}) {
 
   const state = {
     meta: {
-      schemaVersion: 4,
+      schemaVersion: 5,
       seq: 0,
       savedAt: new Date().toISOString(),
       worldYear: 1,
@@ -268,6 +274,15 @@ export function createInitialState(options = {}) {
       pendingSuccession: null,
       pendingSectEvent: null,
       pendingCommissionDilemma: null,
+      // v5 양방향 외교 · 경매장 · 조정 · 살수문
+      pendingEnvoy: null,
+      lastEnvoyTurn: 0,
+      pendingAuction: null,
+      lastAuctionYear: 0,
+      pendingCourt: null,
+      lastCourtYear: 0,
+      pendingAssassin: null,
+      lastAssassinTurn: 0,
       activeCrisis: null,
       crisisHistory: [],
       lastGeniusYear: -30,
@@ -279,6 +294,7 @@ export function createInitialState(options = {}) {
     martialArts: {},
     legacies: {},
     relics: {},
+    gears: {}, // v5 개인 장착 신병 · 보갑 · 영물
     chronicle: []
   };
 
@@ -295,7 +311,7 @@ export function createInitialState(options = {}) {
     };
   });
 
-  // 2) 플레이어 초막 문파 · 개파조사(일류) · 기초 1세대 비급(이류급) · 1대제자 대사형/이사형
+  // 2) 플레이어 초막 문파 · 개파조사(일류) · 1세대 원전 외공(이류) & 심법(삼류) · 1대제자 2명
   const orgType = VALID_ORG_TYPES.includes(options.orgType) ? options.orgType : pick(VALID_ORG_TYPES);
   const alignment = VALID_ALIGNMENTS.includes(options.alignment) ? options.alignment : pick(VALID_ALIGNMENTS);
   const startRegionId = state.world.regions[options.regionId] ? options.regionId : pick(Object.keys(state.world.regions));
@@ -310,9 +326,30 @@ export function createInitialState(options = {}) {
     ? normalizeArtCategory(options.starterArtCategory)
     : pick(STARTER_WEAPON_CATS);
   const starterPreset = getCategoryPreset(starterArtCategory);
-  const starterArtName =
-    options.starterArtName?.trim() ||
-    `${pick(namingPool.sectPrefixes)}${pick(namingPool.sectCores)}${starterArtCategory}`;
+  const starterElement = pickElementForCategory(starterPreset.category);
+  const usedArtNames = new Set();
+
+  const starterArtName = options.starterArtName?.trim()
+    ? sanitizeArtName(options.starterArtName.trim())
+    : generateMartialArtName({
+        category: starterPreset.category,
+        styleTag: starterPreset.defaultStyle,
+        element: starterElement,
+        rankIndex: 1,
+        pool: namingPool,
+        usedNames: usedArtNames
+      });
+  usedArtNames.add(starterArtName);
+
+  const innerArtName = generateMartialArtName({
+    category: "내가심법",
+    styleTag: "유",
+    element: "무",
+    rankIndex: 0,
+    pool: namingPool,
+    usedNames: usedArtNames
+  });
+  usedArtNames.add(innerArtName);
 
   const playerSectId = nextId(state, "sect");
   const founderId = nextId(state, "char");
@@ -321,22 +358,25 @@ export function createInitialState(options = {}) {
 
   state.meta.playerSectId = playerSectId;
 
-  // 개파 주력 외공 (이류급) + 기초 입문 심법 (삼류급)
+  // 개파 주력 외공 (이류급)
   state.martialArts[starterArtId] = {
     id: starterArtId,
     name: starterArtName,
     category: starterPreset.category,
     styleTag: starterPreset.defaultStyle,
-    element: pickElementForCategory(starterPreset.category),
+    element: starterElement,
     rankIndex: 1,
     integrity: "intact",
+    isForbidden: false,
+    forbiddenType: null,
+    discoveredByWorld: false,
     originSectId: playerSectId,
     creatorId: founderId,
     createdYear: 1,
     evolution: {
       parentArtId: null,
       generation: 1,
-      keywords: ["개파", starterPreset.category],
+      keywords: [starterPreset.defaultStyle, starterPreset.category],
       schismDoctrine: null
     },
     combat: {
@@ -346,28 +386,38 @@ export function createInitialState(options = {}) {
       weakTags: starterPreset.weakTags
     },
     lore: {
-      summary: `${founderFamilyName}${founderGivenName}이(가) ${dim.name}에서 개파의 기틀로 정립한 입문 ${starterPreset.category}.`,
-      moves: [`${pick(namingPool.sectCores)}기초식`, "연환변식", "파공종식"]
+      summary: `${founderFamilyName}${founderGivenName}이(가) ${dim.name}에서 문파의 기틀로 정립한 독자 ${starterPreset.category}.`,
+      moves: generateArtMoves({
+        artName: starterArtName,
+        category: starterPreset.category,
+        styleTag: starterPreset.defaultStyle,
+        element: starterElement,
+        count: 3
+      })
     },
     enlightenmentNotes: []
   };
 
+  // 기초 토납 심법 (삼류급 — 정통 무협 명칭 적용)
   const innerPreset = getCategoryPreset("내가심법");
   state.martialArts[innerArtId] = {
     id: innerArtId,
-    name: `${pick(namingPool.sectPrefixes)}기입문심법`,
+    name: innerArtName,
     category: "내가심법",
     styleTag: "유",
     element: "무",
     rankIndex: 0,
     integrity: "intact",
+    isForbidden: false,
+    forbiddenType: null,
+    discoveredByWorld: false,
     originSectId: playerSectId,
     creatorId: founderId,
     createdYear: 1,
     evolution: {
       parentArtId: null,
       generation: 1,
-      keywords: ["토납", "입문", "내가심법"],
+      keywords: ["정심", "내가심법"],
       schismDoctrine: null
     },
     combat: {
@@ -377,8 +427,14 @@ export function createInitialState(options = {}) {
       weakTags: innerPreset.weakTags
     },
     lore: {
-      summary: "초막 시절부터 제자들의 단전을 다지기 위해 구전되어 온 기초 토납 심법.",
-      moves: ["정기토납", "소주천운기"]
+      summary: "초막 시절부터 제자들의 단전과 경맥을 다스리기 위해 구전되어 온 정통 토납 심결.",
+      moves: generateArtMoves({
+        artName: innerArtName,
+        category: "내가심법",
+        styleTag: "유",
+        element: "무",
+        count: 3
+      })
     },
     enlightenmentNotes: []
   };
@@ -399,7 +455,12 @@ export function createInitialState(options = {}) {
     vassalIds: [],
     pacts: {},
     relicIds: [],
-    nextJoinOrder: 4, // 1: 개파조사, 2: 대사형, 3: 이사형
+    ownedGearIds: [],
+    positions: { enforcer: null, instructor: null, librarian: null, steward: null },
+    seclusionLock: null,
+    publicEnemy: false,
+    courtFavor: 0,
+    nextJoinOrder: 4,
     commissionsDoneThisTurn: 0,
     schismDoctrine: null,
     lineage: {
@@ -415,10 +476,9 @@ export function createInitialState(options = {}) {
       geniusFastTrackUntil: 0,
       lowActivityYears: 0
     },
-    historyScore: 25,
+    historyScore: 0,
     leaderId: founderId,
     aiProfile: "플레이어",
-    // 진짜 가난한 초막 스타트: 은자 160냥, 영단 0, 천지영약 0, 약재 2, 정보 0
     resources: { silver: 160, pills: 0, elixirs: 0, herbs: 2, intel: 0, reputation: 12 },
     facilities: { trainingGround: 1, library: 1, apothecary: 0, escortAgency: 0 },
     ownedArtIds: [starterArtId, innerArtId],
@@ -429,7 +489,7 @@ export function createInitialState(options = {}) {
   };
 
   const founderTraits = shuffle(TRAIT_POOL).slice(0, 2);
-  const founderTalent = rollTalentGrade({ minGradeIdx: 2, allowCentury: false }); // 준재 이상 개파조사
+  const founderTalent = rollTalentGrade({ minGradeIdx: 2, allowCentury: false });
   state.characters[founderId] = {
     id: founderId,
     familyName: founderFamilyName,
@@ -450,6 +510,9 @@ export function createInitialState(options = {}) {
     constitution: rollConstitution({ chance: 0.08 }),
     fortune: randInt(48, 80),
     ambition: randInt(76, 92),
+    innerDemon: 0,
+    winStreak: 0,
+    gearIds: [],
     timeline: { birthYear: 1 - randInt(26, 34), joinYear: 1, deathYear: null },
     family: { parentIds: [], childrenIds: [] },
     realm: { rankIndex: 2, exp: 5, bottleneck: false, bottleneckTurns: 0, seclusionBonus: 0, limitBreakCount: 0 },
@@ -461,7 +524,7 @@ export function createInitialState(options = {}) {
       maxHp: 100
     },
     agingDecay: 0,
-    feats: { duelsWon: 0, commissionsDone: 0 },
+    feats: { duelsWon: 0, commissionsDone: 0, nemesisKilled: 0 },
     traits: ["개파조사", ...founderTraits],
     learnedArts: {
       [starterArtId]: { mastery: 76, equipped: true, awakened: false },
@@ -502,6 +565,9 @@ export function createInitialState(options = {}) {
       constitution: con,
       fortune: randInt(32, 78),
       ambition: randInt(34, 66),
+      innerDemon: 0,
+      winStreak: 0,
+      gearIds: [],
       timeline: { birthYear: 1 - randInt(13, 16), joinYear: 1, deathYear: null },
       family: { parentIds: [], childrenIds: [] },
       realm: { rankIndex: 0, exp: randInt(3, 12), bottleneck: false, bottleneckTurns: 0, seclusionBonus: 0, limitBreakCount: 0 },
@@ -513,7 +579,7 @@ export function createInitialState(options = {}) {
         maxHp: con?.id === "yin_block" ? 70 : 95
       },
       agingDecay: 0,
-      feats: { duelsWon: 0, commissionsDone: 0 },
+      feats: { duelsWon: 0, commissionsDone: 0, nemesisKilled: 0 },
       traits: [pick(TRAIT_POOL)],
       learnedArts: {
         [starterArtId]: { mastery: 14, equipped: true, awakened: false },
@@ -528,14 +594,16 @@ export function createInitialState(options = {}) {
     };
   }
 
-  // 대사형-이사형 초기 동문 인연
   if (starterDiscipleIds.length === 2) {
     const [d1, d2] = starterDiscipleIds;
     state.characters[d1].bonds[d2] = { type: "sworn", score: 52, reason: "초막 시절부터 함께 땀 흘린 동문 사제" };
     state.characters[d2].bonds[d1] = { type: "sworn", score: 52, reason: "입문 초기부터 의지해 온 동문 대사형" };
   }
 
-  // 3) 1세대 무소속 무인 15명 완전 랜덤 생성 (17종 무공 · 재능 6등급 · 체질)
+  // 초기 역사 점수 동기화
+  state.sects[playerSectId].historyScore = calculateSectHistoryBreakdown(state, state.sects[playerSectId]).total;
+
+  // 3) 1세대 무소속 무인 15명 완전 랜덤 생성
   const originSlots = [
     "산중은사", "산중은사", "산중은사", "산중은사", "산중은사", "산중은사",
     "지방호족", "지방호족", "지방호족", "지방호족", "지방호족",
@@ -567,30 +635,58 @@ export function createInitialState(options = {}) {
       const artId = nextId(state, "art");
       const cat = pick(MARTIAL_ART_CATEGORIES);
       const preset = getCategoryPreset(cat);
-      // 창안자 경지 - 1 규칙 준수 (일류 무인은 이류급 원전 보유)
       const artRank = Math.max(0, rankIndex - 1);
+      const artStyle = Math.random() < 0.6 ? preset.defaultStyle : pick(STYLE_TAGS);
+      const artElem = pickElementForCategory(preset.category);
+      const isForbidden = origin === "이단구도" && Math.random() < 0.35;
+      const forbiddenType = isForbidden ? pick(["absorb", "blood", "soul"]) : null;
+
+      const artName = generateMartialArtName({
+        category: preset.category,
+        styleTag: artStyle,
+        element: artElem,
+        rankIndex: artRank,
+        isForbidden,
+        forbiddenType,
+        pool: namingPool,
+        usedNames: usedArtNames
+      });
+      usedArtNames.add(artName);
 
       state.martialArts[artId] = {
         id: artId,
-        name: `${pick(namingPool.sectPrefixes)}${pick(namingPool.sectCores)}${preset.category}`,
+        name: artName,
         category: preset.category,
-        styleTag: Math.random() < 0.6 ? preset.defaultStyle : pick(STYLE_TAGS),
-        element: pickElementForCategory(preset.category),
+        styleTag: artStyle,
+        element: artElem,
         rankIndex: artRank,
         integrity: "intact",
+        isForbidden,
+        forbiddenType,
+        discoveredByWorld: false,
         originSectId: null,
         creatorId: charId,
         createdYear: 1,
-        evolution: { parentArtId: null, generation: 1, keywords: ["재야", preset.category], schismDoctrine: null },
+        evolution: { parentArtId: null, generation: 1, keywords: [artStyle, preset.category], schismDoctrine: null },
         combat: {
-          powerCoef: Number((1.02 + artRank * 0.11).toFixed(2)),
+          powerCoef: Number((1.02 + artRank * 0.11 + (isForbidden ? 0.12 : 0)).toFixed(2)),
           qiCost: 10 + artRank * 2,
           counterTags: preset.counterTags,
           weakTags: preset.weakTags
         },
         lore: {
-          summary: `${familyName}${givenName}이(가) ${dim.name}을(를) 유람하며 정립한 독자 ${preset.category}.`,
-          moves: ["제1초", "제2초", "제3초"]
+          summary: isForbidden
+            ? `${familyName}${givenName}이(가) 금기를 깨고 익혀 온 음산한 마공 ${artName}.`
+            : `${familyName}${givenName}이(가) ${dim.name}을(를) 유람하며 정립한 독자 ${preset.category}.`,
+          moves: generateArtMoves({
+            artName,
+            category: preset.category,
+            styleTag: artStyle,
+            element: artElem,
+            isForbidden,
+            forbiddenType,
+            count: 3
+          })
         },
         enlightenmentNotes: []
       };
@@ -618,6 +714,9 @@ export function createInitialState(options = {}) {
       constitution: con,
       fortune: randInt(25, 85),
       ambition: randInt(72, 94),
+      innerDemon: origin === "이단구도" ? randInt(10, 26) : 0,
+      winStreak: 0,
+      gearIds: [],
       timeline: { birthYear: 1 - age, joinYear: null, deathYear: null },
       family: { parentIds: [], childrenIds: [] },
       realm: { rankIndex, exp: randInt(6, 26), bottleneck: false, bottleneckTurns: 0, seclusionBonus: 0, limitBreakCount: 0 },
@@ -629,7 +728,7 @@ export function createInitialState(options = {}) {
         maxHp: 100
       },
       agingDecay: 0,
-      feats: { duelsWon: 0, commissionsDone: 0 },
+      feats: { duelsWon: 0, commissionsDone: 0, nemesisKilled: 0 },
       traits: shuffle(TRAIT_POOL).slice(0, 2),
       learnedArts,
       primaryArtId,
@@ -757,7 +856,7 @@ export function applyWorldBlueprint(state, bp) {
 
     if (starterArt && ps.starterArt) {
       const sa = ps.starterArt;
-      starterArt.name = cleanStr(sa.name, starterArt.name, 14);
+      starterArt.name = sanitizeArtName(cleanStr(sa.name, starterArt.name, 14), starterArt.name);
       if (sa.category) {
         const preset = getCategoryPreset(normalizeArtCategory(sa.category));
         starterArt.category = preset.category;
@@ -765,7 +864,7 @@ export function applyWorldBlueprint(state, bp) {
         starterArt.element = ELEMENT_TAGS.includes(sa.element) ? sa.element : pickElementForCategory(preset.category);
         starterArt.combat.counterTags = preset.counterTags;
         starterArt.combat.weakTags = preset.weakTags;
-        starterArt.evolution.keywords = ["개파", preset.category];
+        starterArt.evolution.keywords = [starterArt.styleTag, preset.category];
       }
       if (sa.summary) starterArt.lore.summary = cleanStr(sa.summary, starterArt.lore.summary, 120);
       if (Array.isArray(sa.moves) && sa.moves.length >= 2) {
@@ -803,7 +902,7 @@ export function applyWorldBlueprint(state, bp) {
       const artId = Object.keys(w.learnedArts || {})[0];
       const art = artId ? state.martialArts[artId] : null;
       if (art) {
-        art.name = cleanStr(src.artName, art.name, 14);
+        art.name = sanitizeArtName(cleanStr(src.artName, art.name, 14), art.name);
         if (src.artCategory) {
           const preset = getCategoryPreset(normalizeArtCategory(src.artCategory));
           art.category = preset.category;
@@ -821,6 +920,7 @@ export function applyWorldBlueprint(state, bp) {
 
   if (pSect && state.world.regions[pSect.regionId]) {
     state.world.commissions = createStarterCommissions(state, pSect.regionId);
+    pSect.historyScore = calculateSectHistoryBreakdown(state, pSect).total;
   }
 
   if (state.chronicle?.[0] && pSect && founder) {
