@@ -2,14 +2,18 @@
 import {
   REALM_NAMES,
   STYLE_COUNTERS,
+  FORBIDDEN_ART_TYPES,
+  getRealmQualitativeStage,
   getArtSlotRole,
   isCenturyGeniusChar,
   getTalentInfo,
   getConstitutionInfo,
   getPersonalRealmCeiling,
   evaluateRealmBreakthroughRules,
-  acclaimSupremeSectOnNaturalRealm
+  acclaimSupremeSectOnNaturalRealm,
+  calculateSectHistoryBreakdown
 } from "./realmRules.js";
+import { generateJianghuTitle } from "./naming.js";
 
 export { REALM_NAMES };
 
@@ -18,8 +22,8 @@ const SEASONS = ["", "봄", "여름", "가을", "겨울"];
 // 경지별 기본 전투력 (삼류 ~ 자연경)
 const BASE_REALM_POWER = [75, 135, 225, 360, 540, 790, 1120, 1650];
 
-// 경지 돌파 시 문파 명성 보상
-const BREAKTHROUGH_REP_REWARD = [0, 8, 18, 55, 115, 200, 310, 480];
+// 재설계된 경지 돌파 명성 보상 (하위 경지 명성 뻥튀기 억제 · 절정 이상부터 본격 상승)
+const BREAKTHROUGH_REP_REWARD = [0, 2, 6, 30, 65, 130, 220, 340];
 
 // 경지별 돌파 필수 선행 조건
 const BREAKTHROUGH_PREREQS = {
@@ -85,8 +89,13 @@ function pushCombatLog(state, payload) {
   return log;
 }
 
+function syncHistoryScore(state, sect) {
+  if (!sect) return;
+  sect.historyScore = calculateSectHistoryBreakdown(state, sect).total;
+}
+
 // =========================================================
-// 1. 장착 무공 · 주력 무공 · 내외합일(3슬롯) 시너지 조회
+// 1. 장착 무공 · 주력 무공 · 원류 추적 · 내외합일 · 사형제 합격진 · 개인 신병
 // =========================================================
 export function getEquippedArtEntries(state, char) {
   return Object.entries(char?.learnedArts || {})
@@ -124,6 +133,72 @@ export function getPrimaryArtEntry(state, char, overrideArtId = null) {
   return all[0] || null;
 }
 
+export function getArtLineageRootId(state, artId) {
+  let curId = artId;
+  const visited = new Set();
+  for (let i = 0; i < 12; i++) {
+    if (!curId || visited.has(curId)) break;
+    visited.add(curId);
+    const art = state.martialArts?.[curId];
+    if (!art) break;
+    const parentId = art.evolution?.parentArtId;
+    if (!parentId || !state.martialArts?.[parentId]) return curId;
+    curId = parentId;
+  }
+  return curId || null;
+}
+
+export function evaluateFormationSynergy(state, teamPlan = []) {
+  const empty = {
+    active: false,
+    name: null,
+    count: 0,
+    powerMult: 1.0,
+    halveWeakness: false,
+    memberIds: [],
+    rootArtId: null,
+    rootArtName: null
+  };
+  if (!Array.isArray(teamPlan) || teamPlan.length < 2) return empty;
+
+  const groups = new Map();
+  for (const slot of teamPlan) {
+    const char = slot?.char || (slot?.charId ? state.characters?.[slot.charId] : null);
+    if (!char || char.status !== "active" || !char.sectId) continue;
+    if (typeof char.absGen !== "number") continue;
+
+    const artEntry = getPrimaryArtEntry(state, char, slot?.artId || null);
+    const rootId = artEntry?.art?.id ? getArtLineageRootId(state, artEntry.art.id) : null;
+    if (!rootId) continue;
+
+    const key = `${char.sectId}::${char.absGen}::${rootId}`;
+    if (!groups.has(key)) groups.set(key, { rootId, ids: [] });
+    const g = groups.get(key);
+    if (!g.ids.includes(char.id)) g.ids.push(char.id);
+  }
+
+  let best = null;
+  for (const g of groups.values()) {
+    if (g.ids.length >= 2 && (!best || g.ids.length > best.ids.length)) {
+      best = g;
+    }
+  }
+  if (!best) return empty;
+
+  const isThree = best.ids.length >= 3;
+  const rootArt = state.martialArts?.[best.rootId];
+  return {
+    active: true,
+    name: isThree ? "삼재합격진(三才陣)" : "양의합격진(兩儀陣)",
+    count: best.ids.length,
+    powerMult: isThree ? 1.20 : 1.12,
+    halveWeakness: true,
+    memberIds: [...best.ids],
+    rootArtId: best.rootId,
+    rootArtName: rootArt?.name || "동문 원류"
+  };
+}
+
 export function checkInnerOuterHarmony(state, char) {
   const equipped = getEquippedArtEntries(state, char);
   if (equipped.length === 0) {
@@ -141,15 +216,94 @@ export function checkInnerOuterHarmony(state, char) {
   const hasElementConflict =
     elements.has("음") && elements.has("양") && con?.id !== "yin_yang_harmony";
 
+  return { hasHarmony, hasElementConflict, roles: Array.from(roles) };
+}
+
+export function getCharacterGearBonus(state, char, primaryArt = null) {
+  if (!char || !Array.isArray(char.gearIds) || char.gearIds.length === 0) {
+    return { powerBonus: 0, demonResist: 0, gearNames: [] };
+  }
+
+  let powerBonus = 0;
+  let demonResist = 0;
+  const gearNames = [];
+
+  for (const gid of char.gearIds) {
+    const g = state.gears?.[gid];
+    if (!g) continue;
+    let p = Number(g.powerBonus) || 0;
+    if (g.gearType === "weapon" && g.weaponCategory && primaryArt?.category === g.weaponCategory) {
+      p = Math.round(p * 1.25);
+    }
+    powerBonus += p;
+    demonResist += Number(g.demonResist) || 0;
+    gearNames.push(g.name);
+  }
+
   return {
-    hasHarmony,
-    hasElementConflict,
-    roles: Array.from(roles)
+    powerBonus: Math.min(180, powerBonus),
+    demonResist: Math.min(60, demonResist),
+    gearNames
   };
 }
 
 // =========================================================
-// 2. 실효 능력치 계산 (선대 유산 · 노쇠 · 특수 체질 반영)
+// 2. 업적 기반 강호 별호(別號) 자동 수여
+// =========================================================
+const PROTECTED_TITLES = new Set(["대종사", "천하제일인", "만고의 기재"]);
+
+export function tryAwardJianghuTitle(state, char, achievementType, art = null) {
+  if (!char || char.status === "dead") return null;
+  if (char.title && PROTECTED_TITLES.has(char.title)) return null;
+  if (char.title && achievementType !== "nemesis_kill" && achievementType !== "life_death_break") {
+    return null;
+  }
+
+  const usedTitles = new Set(
+    Object.values(state.characters || {})
+      .map((c) => c?.title)
+      .filter(Boolean)
+  );
+  const con = getConstitutionInfo(char);
+  const primaryArt = art || getPrimaryArtEntry(state, char)?.art || null;
+  const newTitle = generateJianghuTitle({
+    art: primaryArt,
+    constitution: con,
+    achievementType,
+    usedTitles
+  });
+  if (!newTitle) return null;
+
+  char.title = newTitle;
+  const sect = char.sectId ? state.sects?.[char.sectId] : null;
+  if (sect) {
+    sect.resources.reputation += 12;
+    syncHistoryScore(state, sect);
+  }
+
+  const reasonMap = {
+    duel_streak: "비무 5연승의 기세로",
+    nemesis_kill: "불구대천의 원수를 베어 넘긴 일전으로",
+    life_death_break: "생사의 기로에서 자질의 한계를 부순 기적으로",
+    poison_master: "독공의 극의를 깨우친 위명으로",
+    forbidden_master: "금기 마공을 대성한 공포의 이름으로",
+    mastery_peak: "무공 초식을 대성 각성시킨 경지로",
+    realm_peak: `${REALM_NAMES[char.realm?.rankIndex ?? 4]}의 위용으로`
+  };
+
+  pushCombatLog(state, {
+    type: "jianghu_title_earned",
+    importance: 2,
+    refs: { charIds: [char.id], sectIds: sect ? [sect.id] : [], artIds: primaryArt ? [primaryArt.id] : [] },
+    outcome: { title: newTitle, achievementType },
+    narrative: `${getCal(state)} ${state.meta.worldYear}년 ${SEASONS[state.meta.season] || ""}, ${sect ? sect.name + "의 " : ""}${fullName(char)}이(가) ${reasonMap[achievementType] || "강호의 활약으로"} '${newTitle}'이라는 별호를 얻었다.`
+  });
+
+  return newTitle;
+}
+
+// =========================================================
+// 3. 실효 능력치 계산 (선대 유산 · 노쇠 · 특수 체질 반영)
 // =========================================================
 export function getEffectiveStats(state, char) {
   if (!char) {
@@ -176,23 +330,18 @@ export function getEffectiveStats(state, char) {
   const insight = Math.max(20, Math.round((Number(char.stats?.insight) || 50) + conInsight + legacyInsightAdd));
   const mind = Math.max(20, Math.round((Number(char.stats?.mind) || 50) + conMind - Math.floor(agingDecay * 0.25)));
 
-  return {
-    physique,
-    insight,
-    mind,
-    legacyInsightAdd,
-    agingDecay,
-    legacy,
-    con
-  };
+  return { physique, insight, mind, legacyInsightAdd, agingDecay, legacy, con };
 }
 
 // =========================================================
-// 3. 경지 돌파 확률 · 선행 조건 · 파경(한계/시대 돌파) 검증
+// 4. 경지 돌파 확률 · 심마 · 파경 · 화경 반로환동
 // =========================================================
 export function calculateBreakthroughChance(state, char, options = {}) {
   if (!char || char.status === "dead") {
     return { canAttempt: false, reason: "생존 인물이 아닙니다.", chance: 0, qiDeviationRisk: 0 };
+  }
+  if (char.crippled) {
+    return { canAttempt: false, reason: "단전이 파괴되어 더 이상 무공 경지를 돌파할 수 없습니다.", chance: 0, qiDeviationRisk: 0 };
   }
   if (char.status !== "active") {
     const label =
@@ -227,7 +376,6 @@ export function calculateBreakthroughChance(state, char, options = {}) {
   const talent = getTalentInfo(char);
   const genius = isCenturyGeniusChar(char);
 
-  // 미각성 구음절맥은 이류 이상 돌파 시 경맥 봉쇄로 타통 필요
   if (con?.id === "yin_block" && !con.awakened && targetRank >= 2) {
     return {
       canAttempt: false,
@@ -245,7 +393,6 @@ export function calculateBreakthroughChance(state, char, options = {}) {
   const hasLegacy = Boolean(eff.legacy) || (sect ? Object.values(state.legacies || {}).some((l) => l.sectId === sect.id) : false);
   const totalFeats = (char.feats?.duelsWon || 0) + (char.feats?.commissionsDone || 0);
 
-  // 선행 조건 점검
   const pre = BREAKTHROUGH_PREREQS[targetRank];
   if (pre) {
     if (maxMastery < pre.minMastery) {
@@ -290,15 +437,9 @@ export function calculateBreakthroughChance(state, char, options = {}) {
   const pillsUsed = clamp(Math.floor(Number(options.pillsUsed ?? 0)), 0, 3);
   const useElixir = Boolean(options.useElixir);
 
-  // 연도 상한 · 개인 천부 한계 · 파경 · 문파 위상 9:1 · 희소성 · 자연경 주기 검증
   const rule = evaluateRealmBreakthroughRules(state, char, targetRank, { useElixir });
   if (!rule.allowed) {
-    return {
-      canAttempt: false,
-      reason: rule.reason || "현재 조건으로 돌파할 수 없습니다.",
-      chance: 0,
-      qiDeviationRisk: 0
-    };
+    return { canAttempt: false, reason: rule.reason || "현재 조건으로 돌파할 수 없습니다.", chance: 0, qiDeviationRisk: 0 };
   }
 
   const trainingLv = Number(sect?.facilities?.trainingGround) || 0;
@@ -306,6 +447,7 @@ export function calculateBreakthroughChance(state, char, options = {}) {
   const insightBonus = (eff.insight - 55) * 0.0022;
   const facilityBonus = trainingLv * 0.015;
   const legacyBonus = Number(eff.legacy?.bonus?.breakthroughRateAdd) || 0;
+  const seclusionLockBonus = sect?.seclusionLock ? 0.04 : 0;
 
   const itemEffMult = con?.id === "poison_immune" ? 1.3 : 1.0;
   const pillBonus = pillsUsed * 0.035 * itemEffMult;
@@ -323,7 +465,7 @@ export function calculateBreakthroughChance(state, char, options = {}) {
 
   const adjustedBase = (rule.baseRate || 0.20) * 0.76;
   const rawRate = clamp(
-    adjustedBase + insightBonus + facilityBonus + legacyBonus + pillBonus + elixirBonus + seclusionBonus + talentBonus + conBonus,
+    adjustedBase + insightBonus + facilityBonus + legacyBonus + seclusionLockBonus + pillBonus + elixirBonus + seclusionBonus + talentBonus + conBonus,
     0.008,
     0.88
   );
@@ -336,11 +478,13 @@ export function calculateBreakthroughChance(state, char, options = {}) {
     clamp(rawRate * tierMult * scarcityMult * naturalMult, 0.001, genius ? 0.88 : 0.78).toFixed(4)
   );
 
-  // 주화입마(내상) 위험도
-  let baseRisk = 0.09 + targetRank * 0.048;
+  // 주화입마(내상) 위험도 + 심마 영향
+  const innerDemon = Math.max(0, Number(char.innerDemon) || 0);
+  const gearInfo = getCharacterGearBonus(state, char);
+  let baseRisk = 0.09 + targetRank * 0.048 + innerDemon * 0.0026;
   if (rule.personalLimitBreak) baseRisk += 0.10;
   if (rule.eraBreakthrough) baseRisk += 0.12;
-  const mindMitigation = Math.max(0, (eff.mind - 50) * 0.0022);
+  const mindMitigation = Math.max(0, (eff.mind - 50) * 0.0022) + gearInfo.demonResist * 0.0015;
   const itemMitigation = pillsUsed * 0.04 + (useElixir ? 0.12 : 0) + seclusionBonus * 0.35;
   const tierRiskAdd = (rule.overSteps || 0) > 0 ? 0.12 : 0;
 
@@ -349,10 +493,11 @@ export function calculateBreakthroughChance(state, char, options = {}) {
   if (con?.id === "yang_block") riskRaw *= con.awakened ? 0.55 : 2.0;
   if (con?.id === "killing_star") riskRaw += 0.07;
 
-  const qiDeviationRisk = Number(clamp(riskRaw, 0.02, 0.75).toFixed(3));
+  const qiDeviationRisk = Number(clamp(riskRaw, 0.02, 0.82).toFixed(3));
 
   const warnNotes = [];
   if (rule.tierWarning) warnNotes.push(rule.tierWarning);
+  if (innerDemon >= 20) warnNotes.push(`심마(${innerDemon}) 영향으로 주화입마 위험 상승`);
   if (rule.personalLimitBreak) {
     warnNotes.push(`천부 한계(${REALM_NAMES[rule.personalCeiling]}) 파경 도전 · 성공 시 개인 한계 영구 확장`);
   }
@@ -423,6 +568,7 @@ export function attemptBreakthrough(state, charId, options = {}) {
   const prevRankName = REALM_NAMES[char.realm.rankIndex] || "삼류";
   const targetRank = calc.targetRankIndex;
   const targetRankName = calc.targetRankName;
+  const stageInfo = getRealmQualitativeStage(targetRank);
   const success = Math.random() < calc.chance;
   const con = getConstitutionInfo(char);
 
@@ -441,7 +587,16 @@ export function attemptBreakthrough(state, charId, options = {}) {
       limitBroken = true;
     }
 
-    // 기본 깨달음 기록 1줄 추가 (API 연결 시 main.js가 초상세 깨달음으로 덮어씀)
+    // 화경(5단계) 돌파 시 환골탈태 · 반로환동(返老還童) 발동!
+    let rejuvenated = false;
+    if (targetRank === 5) {
+      if ((char.agingDecay || 0) > 0) rejuvenated = true;
+      char.agingDecay = 0;
+      char.stats.maxHp += 35;
+      char.stats.hp = char.stats.maxHp;
+      char.innerDemon = Math.max(0, (char.innerDemon || 0) - 20);
+    }
+
     const catalyst =
       calc.eraBreakthrough ? "시대의 벽을 부수는 역천의 깨달음" :
       limitBroken ? "타고난 재능의 족쇄를 끊는 돈오" :
@@ -455,10 +610,13 @@ export function attemptBreakthrough(state, charId, options = {}) {
       year,
       season: state.meta.season,
       kind: "realm_breakthrough",
-      title: `${prevRankName} → ${targetRankName} 돌파`,
+      title: `${prevRankName} → ${targetRankName} 돌파 (${stageInfo.label})`,
       trigger: catalyst,
-      insight: `${catalyst} 끝에 단전의 막힌 기혈이 일순에 뚫리며 ${targetRankName}의 문턱을 넘어섰다.`,
-      aftermath: "호흡이 한층 깊어지고 전신의 진기 순환이 안정을 찾았다."
+      insight: `${catalyst} 끝에 단전의 막힌 기혈이 일순에 뚫리며 ${targetRankName}(${stageInfo.label})의 경계에 올라섰다.`,
+      aftermath:
+        targetRank === 5
+          ? "화경의 환골탈태와 반로환동이 일어나 노쇠와 묵은 내상이 씻겨 나가며 전성기의 활력을 되찾았다."
+          : stageInfo.combatDesc
     };
     char.enlightenmentLogs.push(enlightenmentEntry);
 
@@ -472,6 +630,7 @@ export function attemptBreakthrough(state, charId, options = {}) {
         targetRankIndex: targetRank,
         targetRankName,
         limitBroken,
+        rejuvenated,
         eraBreakthrough: calc.eraBreakthrough,
         enlightenmentEntry,
         supremeSect: supRes || state.world.supremeSect,
@@ -487,13 +646,18 @@ export function attemptBreakthrough(state, charId, options = {}) {
 
     const genius = isCenturyGeniusChar(char);
     const repGain = Math.round(
-      (BREAKTHROUGH_REP_REWARD[targetRank] || 10) *
-        (genius ? 1.5 : 1.0) *
-        (calc.eraBreakthrough ? 1.6 : 1.0)
+      (BREAKTHROUGH_REP_REWARD[targetRank] || 0) *
+        (genius ? 1.4 : 1.0) *
+        (calc.eraBreakthrough ? 1.5 : 1.0)
     );
     sect.resources.reputation += repGain;
     if ((genius && targetRank >= 5) || calc.eraBreakthrough) {
       ms.majorFeats += 1;
+    }
+    syncHistoryScore(state, sect);
+
+    if (targetRank >= 4 && !char.title) {
+      tryAwardJianghuTitle(state, char, "realm_peak");
     }
 
     const specialTag = calc.eraBreakthrough
@@ -501,6 +665,11 @@ export function attemptBreakthrough(state, charId, options = {}) {
       : limitBroken
         ? " 타고난 자질의 벽을 깨뜨린 파경 끝에 "
         : " ";
+    const rejuvNote = targetRank === 5
+      ? rejuvenated
+        ? " 반로환동이 일어나 백발과 노쇠가 물러나고 전성기 기혈을 되찾았다."
+        : " 화경의 환골탈태를 이루며 육신과 진기가 새로 태어났다."
+      : "";
 
     const log = pushCombatLog(state, {
       type: "player_breakthrough_success",
@@ -510,12 +679,14 @@ export function attemptBreakthrough(state, charId, options = {}) {
         success: true,
         rankIndex: targetRank,
         rankName: targetRankName,
+        stageLabel: stageInfo.label,
         pillsUsed,
         useElixir,
         limitBroken,
+        rejuvenated,
         eraBreakthrough: calc.eraBreakthrough
       },
-      narrative: `${cal} ${year}년 ${seasonText}, ${sect.name}의 ${name}이(가)${specialTag}${catalyst}을(를) 거쳐 마침내 '${targetRankName}'의 경지에 올랐다.`
+      narrative: `${cal} ${year}년 ${seasonText}, ${sect.name}의 ${name}이(가)${specialTag}${catalyst}을(를) 거쳐 마침내 '${targetRankName}'(${stageInfo.label})의 경지에 올랐다.${rejuvNote}`
     });
 
     return {
@@ -524,6 +695,7 @@ export function attemptBreakthrough(state, charId, options = {}) {
       targetRankIndex: targetRank,
       targetRankName,
       limitBroken,
+      rejuvenated,
       eraBreakthrough: calc.eraBreakthrough,
       enlightenmentEntry,
       supremeSect: null,
@@ -531,7 +703,7 @@ export function attemptBreakthrough(state, charId, options = {}) {
     };
   }
 
-  // 돌파 실패: 파격/파경 실패는 더 긴 병목(8~10분기), 일반은 4~7분기 (선천도태 반감)
+  // 돌파 실패
   const isHardFail = calc.eraBreakthrough || calc.personalLimitBreak;
   let cooldownTurns = isHardFail ? 8 + Math.floor(Math.random() * 3) : 4 + Math.floor(targetRank / 2);
   if (con?.id === "dao_embryo") {
@@ -547,6 +719,7 @@ export function attemptBreakthrough(state, charId, options = {}) {
     const dmg = Math.round(char.stats.maxHp * (isHardFail ? 0.62 : 0.45 + Math.random() * 0.2));
     char.stats.hp = Math.max(8, char.stats.hp - dmg);
     char.status = "injured";
+    char.innerDemon = clamp((char.innerDemon || 0) + 10, 0, 100);
   }
 
   const log = pushCombatLog(state, {
@@ -555,17 +728,17 @@ export function attemptBreakthrough(state, charId, options = {}) {
     refs: { sectIds: [sect.id], charIds: [char.id] },
     outcome: { success: false, targetRankName, qiDeviation, bottleneckTurns: cooldownTurns, isHardFail },
     narrative: qiDeviation
-      ? `${cal} ${year}년 ${seasonText}, ${sect.name}의 ${name}이(가) '${targetRankName}' 돌파 중 진기가 역류해 주화입마 내상을 입고 ${cooldownTurns}분기 동안 병목에 갇혔다.`
-      : `${cal} ${year}년 ${seasonText}, ${sect.name}의 ${name}이(가) '${targetRankName}' 돌파에 실패해 진기가 흩어지며 ${cooldownTurns}분기 동안 병목 정체에 빠졌다.`
+      ? `${cal} ${year}년 ${seasonText}, ${sect.name}의 ${name}이(가) '${targetRankName}' 돌파 중 진기가 역류해 주화입마 내상을 입고 심마가 깊어지며 ${cooldownTurns}분기 병목에 갇혔다.`
+      : `${cal} ${year}년 ${seasonText}, ${sect.name}의 ${name}이(가) '${targetRankName}' 돌파에 실패해 진기가 흩어지며 ${cooldownTurns}분기 병목 정체에 빠졌다.`
   });
 
   return { ok: true, success: false, qiDeviation, bottleneckTurns: cooldownTurns, log };
 }
 
 // =========================================================
-// 4. 상성 · 인물 관계(원수/도려/지기) · 전투력 계산
+// 5. 상성 · 인물 관계 · 합격진 · 개인 신병 · 금기 마공 전투력 계산
 // =========================================================
-export function evaluateMatchup(artA, artB, charA = null) {
+export function evaluateMatchup(artA, artB, charA = null, options = {}) {
   if (!artA || !artB) {
     return { multiplier: 1, countered: [], weakened: [] };
   }
@@ -575,7 +748,6 @@ export function evaluateMatchup(artA, artB, charA = null) {
   const countered = (artA.combat?.counterTags || []).filter((t) => tagsB.has(t));
   let weakened = (artA.combat?.weakTags || []).filter((t) => tagsB.has(t));
 
-  // 묘리 상성(강/유/쾌/중/변/패/환) 반영
   if (artA.styleTag && artB.styleTag) {
     if (STYLE_COUNTERS[artA.styleTag]?.includes(artB.styleTag)) {
       countered.push(`${artA.styleTag}→${artB.styleTag}`);
@@ -584,7 +756,6 @@ export function evaluateMatchup(artA, artB, charA = null) {
     }
   }
 
-  // 만독불침체 / 각성 만독성체는 독공·독속성 불리 무시
   if (conA && (conA.id === "poison_immune" || (conA.id === "poison_body" && conA.awakened))) {
     weakened = weakened.filter((w) => w !== "독공" && w !== "독");
     if (artB.category === "독공" || artB.element === "독") {
@@ -595,13 +766,16 @@ export function evaluateMatchup(artA, artB, charA = null) {
   let positive = countered.length * 0.07;
   let negative = weakened.length * 0.065;
 
-  // 영안(간파체): 상성 불리 반감 + 빈틈 간파 +8%
   if (conA?.id === "spirit_eye") {
     negative *= 0.5;
     positive += 0.08;
   }
+  // 사형제 합격진 발동 시 상성 불리 반감
+  if (options.halveWeakness) {
+    negative *= 0.5;
+  }
 
-  const mult = Number(clamp(1 + positive - negative, 0.80, 1.28).toFixed(2));
+  const mult = Number(clamp(1 + positive - negative, 0.80, 1.30).toFixed(2));
   return {
     multiplier: mult,
     countered: Array.from(new Set(countered)),
@@ -614,21 +788,11 @@ export function getBondCombatModifier(charA, charB) {
   const bond = charA.bonds?.[charB.id];
   if (!bond) return { mult: 1.0, type: null, label: null, extraLethal: false };
 
-  if (bond.type === "nemesis") {
-    return { mult: 1.12, type: "nemesis", label: "불구대천 원수 (+12%)", extraLethal: true };
-  }
-  if (bond.type === "lover") {
-    return { mult: 0.88, type: "lover", label: "도려 구면 (-12%)", extraLethal: false };
-  }
-  if (bond.type === "sworn") {
-    return { mult: 0.92, type: "sworn", label: "지기 구면 (-8%)", extraLethal: false };
-  }
-  if (bond.type === "rival") {
-    return { mult: 1.05, type: "rival", label: "경쟁 투지 (+5%)", extraLethal: false };
-  }
-  if (bond.type === "respect") {
-    return { mult: 0.95, type: "respect", label: "은인 예우 (-5%)", extraLethal: false };
-  }
+  if (bond.type === "nemesis") return { mult: 1.12, type: "nemesis", label: "불구대천 원수 (+12%)", extraLethal: true };
+  if (bond.type === "lover") return { mult: 0.88, type: "lover", label: "도려 구면 (-12%)", extraLethal: false };
+  if (bond.type === "sworn") return { mult: 0.92, type: "sworn", label: "지기 구면 (-8%)", extraLethal: false };
+  if (bond.type === "rival") return { mult: 1.05, type: "rival", label: "경쟁 투지 (+5%)", extraLethal: false };
+  if (bond.type === "respect") return { mult: 0.95, type: "respect", label: "은인 예우 (-5%)", extraLethal: false };
   return { mult: 1.0, type: null, label: null, extraLethal: false };
 }
 
@@ -657,7 +821,21 @@ export function calculateCombatPower(state, char, opponent = null, options = {})
       matchup: { multiplier: 1, countered: [], weakened: [] },
       bondMod: { mult: 1, type: null, label: null, extraLethal: false },
       harmony: { hasHarmony: false, hasElementConflict: false },
-      breakdown: { baseRealm: 0, statPower: 0, artPower: 0, legacyMatchBonus: 0, relicBonus: 0, hpFactor: 1 }
+      formation: null,
+      breakdown: { baseRealm: 0, statPower: 0, artPower: 0, legacyMatchBonus: 0, relicBonus: 0, gearBonus: 0, hpFactor: 1 }
+    };
+  }
+
+  if (char.crippled) {
+    return {
+      total: 15,
+      primaryArtId: null,
+      primaryArtName: "폐인 (단전 파괴)",
+      matchup: { multiplier: 1, countered: [], weakened: [] },
+      bondMod: { mult: 1, type: null, label: null, extraLethal: false },
+      harmony: { hasHarmony: false, hasElementConflict: false },
+      formation: null,
+      breakdown: { baseRealm: 10, statPower: 5, artPower: 0, legacyMatchBonus: 0, relicBonus: 0, gearBonus: 0, hpFactor: 1 }
     };
   }
 
@@ -674,6 +852,7 @@ export function calculateCombatPower(state, char, opponent = null, options = {})
   const harmony = checkInnerOuterHarmony(state, char);
 
   let artPower = 0;
+  let isForbiddenUsed = false;
   if (primaryArt) {
     const integrityMult =
       primaryArt.integrity === "fragmented" ? 0.72 :
@@ -683,41 +862,39 @@ export function calculateCombatPower(state, char, opponent = null, options = {})
     const rankFactor = 1 + (primaryArt.rankIndex || 0) * 0.16;
     const coef = Number(primaryArt.combat?.powerCoef) || 1.1;
 
-    // 숙련 100 초식 각성 보너스 (태생검심 일치 시 2배)
     let awakenMult = 1.0;
     if (awakened) {
       awakenMult = con?.id === "weapon_heart" && con.weaponSpecialty === primaryArt.category ? 1.24 : 1.12;
     }
 
-    // 체질별 무공 위력 특화
     let conArtMult = 1.0;
     if (con) {
       if (
         con.id === "yin_block" &&
         con.awakened &&
         (primaryArt.element === "음" || ["내가심법", "속성기공", "장법", "음공·진법"].includes(primaryArt.category))
-      ) {
-        conArtMult += 0.22;
-      }
+      ) conArtMult += 0.22;
       if (
         con.id === "yang_block" &&
         con.awakened &&
         (primaryArt.element === "양" || ["강", "패"].includes(primaryArt.styleTag))
-      ) {
-        conArtMult += 0.20;
-      }
+      ) conArtMult += 0.20;
       if (con.id === "poison_body" && con.awakened && (primaryArt.category === "독공" || primaryArt.element === "독")) {
         conArtMult += 0.30;
       }
-      if (con.id === "weapon_heart" && con.weaponSpecialty === primaryArt.category) {
-        conArtMult += 0.18;
-      }
+      if (con.id === "weapon_heart" && con.weaponSpecialty === primaryArt.category) conArtMult += 0.18;
       if (
         con.id === "iron_bones" &&
         ["호신외공", "권법", "장법", "지·조법", "각·퇴법"].includes(primaryArt.category)
-      ) {
-        conArtMult += 0.18;
-      }
+      ) conArtMult += 0.18;
+    }
+
+    // 금기 무공(마공) 실전 파괴력 보너스
+    let forbiddenMult = 1.0;
+    if (primaryArt.isForbidden) {
+      isForbiddenUsed = true;
+      const fSpec = FORBIDDEN_ART_TYPES[primaryArt.forbiddenType] || FORBIDDEN_ART_TYPES.blood;
+      forbiddenMult = 1 + (fSpec.powerBonus || 0.20);
     }
 
     const harmonyMult = harmony.hasHarmony ? 1.10 : 1.0;
@@ -730,6 +907,7 @@ export function calculateCombatPower(state, char, opponent = null, options = {})
       integrityMult *
       awakenMult *
       conArtMult *
+      forbiddenMult *
       harmonyMult *
       conflictMult;
   }
@@ -737,7 +915,10 @@ export function calculateCombatPower(state, char, opponent = null, options = {})
   const oppPrimary = opponent
     ? getPrimaryArtEntry(state, opponent, options.oppArtId || null)?.art || null
     : null;
-  const matchup = evaluateMatchup(primaryArt, oppPrimary, char);
+  const formation = options.formation?.active ? options.formation : null;
+  const matchup = evaluateMatchup(primaryArt, oppPrimary, char, {
+    halveWeakness: Boolean(formation?.halveWeakness)
+  });
   const bondMod = opponent ? getBondCombatModifier(char, opponent) : { mult: 1.0, type: null, label: null, extraLethal: false };
 
   let legacyMatchBonus = 0;
@@ -746,19 +927,21 @@ export function calculateCombatPower(state, char, opponent = null, options = {})
   }
 
   const relicBonus = getCharacterRelicBonus(state, char);
+  const gearInfo = getCharacterGearBonus(state, char, primaryArt);
   const maxHp = Math.max(1, Number(char.stats?.maxHp) || 100);
   const hpRatio = clamp((Number(char.stats?.hp) || 0) / maxHp, 0, 1);
   const hpFactor = Number((0.45 + 0.55 * hpRatio).toFixed(2));
 
-  // 천살지체: 실전·전면전·원수전 무력 +20%
   const killingStarMult =
     con?.id === "killing_star" && (options.isRealCombat || bondMod.type === "nemesis") ? 1.20 : 1.0;
+  const formationMult = formation ? formation.powerMult : 1.0;
 
   const rawTotal =
-    (baseRealm + statPower + artPower * matchup.multiplier + legacyMatchBonus + relicBonus) *
+    (baseRealm + statPower + artPower * matchup.multiplier + legacyMatchBonus + relicBonus + gearInfo.powerBonus) *
     hpFactor *
     bondMod.mult *
-    killingStarMult;
+    killingStarMult *
+    formationMult;
   const total = Number(Math.max(10, rawTotal).toFixed(1));
 
   const artLabel = primaryArt
@@ -773,22 +956,26 @@ export function calculateCombatPower(state, char, opponent = null, options = {})
     total,
     primaryArtId: primaryArt?.id || null,
     primaryArtName: artLabel,
+    isForbiddenUsed,
     matchup,
     bondMod,
     harmony,
+    formation,
+    gearNames: gearInfo.gearNames,
     breakdown: {
       baseRealm: Math.round(baseRealm),
       statPower: Math.round(statPower),
       artPower: Math.round(artPower * matchup.multiplier),
       legacyMatchBonus: Math.round(legacyMatchBonus),
       relicBonus: Math.round(relicBonus),
+      gearBonus: Math.round(gearInfo.powerBonus),
       hpFactor
     }
   };
 }
 
 // =========================================================
-// 5. 1:1 합(合) 단위 비무 · 실전 시뮬레이션 (생사경 · 피의 연쇄)
+// 6. 1:1 합(合) 단위 비무 · 실전 시뮬레이션 (심마 · 마공 발각 · 별호 · 생사경)
 // =========================================================
 function registerBloodVengeance(state, victim, killer) {
   const victimName = fullName(victim);
@@ -806,9 +993,10 @@ function registerBloodVengeance(state, victim, killer) {
 
     c.bonds = c.bonds || {};
     c.bonds[killer.id] = { type: "nemesis", score: -100, reason };
+    // 소중한 이의 죽음으로 심마(心魔) 깊이 각인
+    c.innerDemon = clamp((c.innerDemon || 0) + 25, 0, 100);
   }
 
-  // 살해자 역시 피해자 문파 수장과 원한 기록
   const vSect = victim.sectId ? state.sects?.[victim.sectId] : null;
   if (vSect?.leaderId && vSect.leaderId !== victim.id && state.characters?.[vSect.leaderId]?.status !== "dead") {
     const leader = state.characters[vSect.leaderId];
@@ -819,6 +1007,45 @@ function registerBloodVengeance(state, victim, killer) {
       reason: `본 문파 문도 ${victimName}을(를) 전장에서 살해한 적수(${killerName})`
     };
   }
+}
+
+function handleForbiddenArtInCombat(state, char, art, options = {}) {
+  if (!char || !art || !art.isForbidden) return { exposed: false };
+  const fSpec = FORBIDDEN_ART_TYPES[art.forbiddenType] || FORBIDDEN_ART_TYPES.blood;
+  const gearInfo = getCharacterGearBonus(state, char, art);
+  const sect = char.sectId ? state.sects?.[char.sectId] : null;
+  const hasEnforcer = Boolean(sect?.positions?.enforcer && state.characters?.[sect.positions.enforcer]?.status !== "dead");
+
+  const demonGain = Math.max(
+    1,
+    Math.round((fSpec.demonPerFight || 6) * (1 - gearInfo.demonResist / 120) * (hasEnforcer ? 0.75 : 1.0))
+  );
+  char.innerDemon = clamp((char.innerDemon || 0) + demonGain, 0, 100);
+
+  // 공개 비무·전면전에서 마공 발각 시 '무림공적' 낙인 위험
+  if (!options.secret && sect && sect.alignment !== "마교" && !sect.publicEnemy) {
+    const exposeChance = options.lethal ? 0.36 : 0.22;
+    if (Math.random() < exposeChance) {
+      art.discoveredByWorld = true;
+      sect.publicEnemy = true;
+      sect.resources.reputation = Math.max(0, sect.resources.reputation - 30);
+      for (const other of Object.values(state.sects || {})) {
+        if (other.id !== sect.id && other.status === "active" && other.alignment === "정파") {
+          sect.relations[other.id] = clamp((sect.relations[other.id] || 0) - 45, -100, 100);
+          other.relations[sect.id] = clamp((other.relations[sect.id] || 0) - 45, -100, 100);
+        }
+      }
+      pushCombatLog(state, {
+        type: "forbidden_art_exposed",
+        importance: 3,
+        refs: { sectIds: [sect.id], charIds: [char.id], artIds: [art.id] },
+        outcome: { exposed: true, artId: art.id },
+        narrative: `${getCal(state)} ${state.meta.worldYear}년 ${SEASONS[state.meta.season] || ""}, ${sect.name}의 ${fullName(char)}이(가) 실전에서 금기 마공 '${art.name}'을(를) 펼친 사실이 강호에 탄로 나 정파 세력들로부터 '무림공적'으로 지탄받기 시작했다.`
+      });
+      return { exposed: true };
+    }
+  }
+  return { exposed: false };
 }
 
 export function simulateDuel(state, charAId, charBId, options = {}) {
@@ -835,12 +1062,14 @@ export function simulateDuel(state, charAId, charBId, options = {}) {
   const snapA = calculateCombatPower(state, cA, cB, {
     artId: options.artAId || null,
     oppArtId: options.artBId || null,
-    isRealCombat
+    isRealCombat,
+    formation: options.formationA || null
   });
   const snapB = calculateCombatPower(state, cB, cA, {
     artId: options.artBId || null,
     oppArtId: options.artAId || null,
-    isRealCombat
+    isRealCombat,
+    formation: options.formationB || null
   });
 
   let hpA = Math.max(1, Math.round(options.startHpA ?? cA.stats.hp));
@@ -898,9 +1127,11 @@ export function simulateDuel(state, charAId, charBId, options = {}) {
   const aWon = hpA > hpB || (hpA === hpB && snapA.total >= snapB.total);
   const winner = aWon ? cA : cB;
   const loser = aWon ? cB : cA;
+  const winnerArt = aWon ? artObjA : artObjB;
   const winnerRemainHp = aWon ? Math.max(1, hpA) : Math.max(1, hpB);
   let lethalKill = false;
   let lifeDeathBreak = false;
+  let demonCleansed = false;
 
   if (applyState) {
     const finalHpA = Math.max(lethal ? 0 : 12, hpA);
@@ -908,10 +1139,15 @@ export function simulateDuel(state, charAId, charBId, options = {}) {
     cA.stats.hp = Math.min(cA.stats.maxHp, finalHpA);
     cB.stats.hp = Math.min(cB.stats.maxHp, finalHpB);
 
-    winner.feats = winner.feats || { duelsWon: 0, commissionsDone: 0 };
+    winner.feats = winner.feats || { duelsWon: 0, commissionsDone: 0, nemesisKilled: 0 };
     winner.feats.duelsWon += 1;
+    winner.winStreak = (winner.winStreak || 0) + 1;
+    loser.winStreak = 0;
 
-    // 현실적 실전 경험치: 동급 이상 상대일 때만 의미 있는 깨달음 획득
+    // 금기 마공 실전 심마 누적 및 발각 판정
+    handleForbiddenArtInCombat(state, cA, artObjA, { lethal, secret: options.secret });
+    handleForbiddenArtInCombat(state, cB, artObjB, { lethal, secret: options.secret });
+
     const winRank = winner.realm?.rankIndex ?? 0;
     const loseRank = loser.realm?.rankIndex ?? 0;
     const winExpGain = loseRank > winRank ? 1.4 : loseRank === winRank ? 0.9 : 0.2;
@@ -920,7 +1156,17 @@ export function simulateDuel(state, charAId, charBId, options = {}) {
     winner.realm.exp = Number(clamp((winner.realm.exp || 0) + winExpGain, 0, 100).toFixed(2));
     loser.realm.exp = Number(clamp((loser.realm.exp || 0) + loseExpGain, 0, 100).toFixed(2));
 
-    // 생사경의 깨달음: 상위 경지 상대를 빈사(HP 35% 이하)로 꺾으면 운에 따라 천부 한계 영구 +1
+    // 하위 경지 상대에게 치욕적 대패 시 심마 발생
+    if (loseRank > winRank && !options.friendly) {
+      loser.innerDemon = clamp((loser.innerDemon || 0) + 12, 0, 100);
+    }
+
+    // 비무 5연승 업적 별호 자동 수여
+    if (winner.winStreak >= 5 && !winner.title) {
+      tryAwardJianghuTitle(state, winner, "duel_streak", winnerArt);
+    }
+
+    // 생사경의 깨달음
     if (
       loseRank > winRank &&
       winnerRemainHp <= winner.stats.maxHp * 0.35 &&
@@ -943,16 +1189,29 @@ export function simulateDuel(state, charAId, charBId, options = {}) {
           insight: `생사의 기로에서 억눌려 있던 잠재력이 터져 나와 타고난 자질의 한계가 '${newCeil}'까지 열렸다.`,
           aftermath: "죽음의 문턱을 넘고 온 눈빛이 한층 날카로워졌다."
         });
+        tryAwardJianghuTitle(state, winner, "life_death_break", winnerArt);
       }
     }
 
-    // 원수 교전 시 비무라도 살수 위험 증가
+    // 전사 및 원수 참살(심마 해소 돈오) 판정
     const nemesisLethal = (snapA.bondMod.extraLethal || snapB.bondMod.extraLethal) && loser.stats.hp <= 15;
-    if ((lethal && loser.stats.hp <= 0) || (nemesisLethal && Math.random() < 0.22)) {
-      if (Math.random() < (lethal ? 0.45 : 0.5)) {
+    if ((lethal && loser.stats.hp <= 0) || (nemesisLethal && Math.random() < 0.25)) {
+      if (Math.random() < (lethal ? 0.45 : 0.55)) {
         loser.status = "dead";
         loser.timeline.deathYear = state.meta.worldYear;
         lethalKill = true;
+
+        // 불구대천의 원수 참살 -> 심마 해소 + 돈오 돌파 보정 + 별호
+        if (winner.bonds?.[loser.id]?.type === "nemesis") {
+          winner.feats.nemesisKilled = (winner.feats.nemesisKilled || 0) + 1;
+          if ((winner.innerDemon || 0) >= 20) {
+            winner.innerDemon = Math.max(0, (winner.innerDemon || 0) - 45);
+            winner.realm.seclusionBonus = Math.max(winner.realm.seclusionBonus || 0, 0.12);
+            demonCleansed = true;
+          }
+          tryAwardJianghuTitle(state, winner, "nemesis_kill", winnerArt);
+        }
+
         registerBloodVengeance(state, loser, winner);
       } else {
         loser.stats.hp = Math.max(8, Math.round(loser.stats.maxHp * 0.15));
@@ -972,10 +1231,10 @@ export function simulateDuel(state, charAId, charBId, options = {}) {
       }
     }
 
-    // 천살지체: 치열한 실전 후 광증 내상 위험
     for (const ch of [winner, loser]) {
       if (ch.status !== "dead" && getConstitutionInfo(ch)?.id === "killing_star" && Math.random() < 0.16) {
         ch.stats.hp = Math.max(10, ch.stats.hp - 14);
+        ch.innerDemon = clamp((ch.innerDemon || 0) + 5, 0, 100);
       }
     }
   }
@@ -991,6 +1250,7 @@ export function simulateDuel(state, charAId, charBId, options = {}) {
     rounds,
     lethalKill,
     lifeDeathBreak,
+    demonCleansed,
     powerSnapshot: {
       [cA.id]: snapA,
       [cB.id]: snapB
@@ -999,7 +1259,7 @@ export function simulateDuel(state, charAId, charBId, options = {}) {
 }
 
 // =========================================================
-// 6. 문파 공식 비무 (수동 출전 편성 · 순서 · 주력 무공 오버라이드 지원)
+// 7. 문파 공식 비무 (사형제 합격진 · 출전 편성 · 재설계 명성 반영)
 // =========================================================
 function resolveTeamPlan(state, sectId, teamSize = 3, explicitPlan = null, explicitIds = null) {
   if (Array.isArray(explicitPlan) && explicitPlan.length > 0) {
@@ -1063,6 +1323,10 @@ export function simulateSectMatch(state, sectAId, sectBId, options = {}) {
     return { ok: false, reason: "출전 가능한 활동 문도가 부족합니다." };
   }
 
+  // 사형제 합격진 판정 (양의진 / 삼재진)
+  const formationA = evaluateFormationSynergy(state, planA);
+  const formationB = evaluateFormationSynergy(state, planB);
+
   const matches = [];
   let idxA = 0;
   let idxB = 0;
@@ -1080,9 +1344,12 @@ export function simulateSectMatch(state, sectAId, sectBId, options = {}) {
     const duel = simulateDuel(state, fA.id, fB.id, {
       lethal: Boolean(options.lethal),
       isRealCombat: Boolean(options.isRealCombat),
+      friendly: Boolean(options.friendly),
       applyState: options.applyState !== false,
       artAId: slotA.artId,
       artBId: slotB.artId,
+      formationA: formationA.active && formationA.memberIds.includes(fA.id) ? formationA : null,
+      formationB: formationB.active && formationB.memberIds.includes(fB.id) ? formationB : null,
       startHpA: mode === "winner_stays" ? hpA : fA.stats.hp,
       startHpB: mode === "winner_stays" ? hpB : fB.stats.hp
     });
@@ -1121,13 +1388,17 @@ export function simulateSectMatch(state, sectAId, sectBId, options = {}) {
 
   if (options.applyState !== false) {
     if (options.friendly) {
-      sectA.resources.reputation += 10;
-      sectB.resources.reputation += 10;
+      sectA.resources.reputation += 6;
+      sectB.resources.reputation += 6;
     } else {
-      winnerSect.resources.reputation += 22;
-      winnerSect.historyScore += 18;
+      // 진정한 강호 대결은 명성의 핵심 획득처 (상대 위상이 높을수록 보너스)
+      const tierDiffBonus = Math.max(0, (loserSect.tier || 0) - (winnerSect.tier || 0)) * 8;
+      winnerSect.resources.reputation += 18 + tierDiffBonus;
       loserSect.resources.reputation = Math.max(0, loserSect.resources.reputation - 8);
     }
+
+    syncHistoryScore(state, sectA);
+    syncHistoryScore(state, sectB);
 
     if (!options.skipRelationDelta) {
       const delta = options.friendly ? 10 : -10;
@@ -1135,7 +1406,6 @@ export function simulateSectMatch(state, sectAId, sectBId, options = {}) {
       sectB.relations[sectA.id] = clamp((sectB.relations[sectA.id] || 0) + delta, -100, 100);
     }
 
-    // 친선 교류전 시 참가 제자 간 지기·라이벌 인연 자연 형성
     if (options.friendly && matches.length > 0 && Math.random() < 0.55) {
       const first = matches[0];
       const w = state.characters?.[first.winnerId];
@@ -1156,6 +1426,11 @@ export function simulateSectMatch(state, sectAId, sectBId, options = {}) {
   const seasonText = SEASONS[state.meta.season] || "";
   const schismMeta = detectSchismMatchMeta(state, sectA, sectB);
 
+  const formNotes = [];
+  if (formationA.active) formNotes.push(`${sectA.name} ${formationA.name}`);
+  if (formationB.active) formNotes.push(`${sectB.name} ${formationB.name}`);
+  const formSuffix = formNotes.length ? ` [${formNotes.join(" · ")} 발동]` : "";
+
   const log = pushCombatLog(state, {
     type: options.friendly ? "friendly_exchange" : "sect_match",
     importance: sectA.isPlayer || sectB.isPlayer ? 3 : 2,
@@ -1169,11 +1444,13 @@ export function simulateSectMatch(state, sectAId, sectBId, options = {}) {
       winnerSectId: winnerSect.id,
       loserSectId: loserSect.id,
       matchCount: matches.length,
-      schismMeta
+      schismMeta,
+      formationA: formationA.active ? formationA : null,
+      formationB: formationB.active ? formationB : null
     },
     narrative: options.friendly
-      ? `${cal} ${year}년 ${seasonText}, ${sectA.name}과(와) ${sectB.name}이(가) 친선 연무 교류전을 열어 우의를 다졌다(${winnerSect.name} 우세 · ${matches.length}전).`
-      : `${cal} ${year}년 ${seasonText}, ${sectA.name}과(와) ${sectB.name}의 문파 비무에서 ${winnerSect.name}이(가) ${matches.length}전 끝에 승리를 거두었다.`
+      ? `${cal} ${year}년 ${seasonText}, ${sectA.name}과(와) ${sectB.name}이(가) 친선 연무 교류전을 열어 우의를 다졌다(${winnerSect.name} 우세 · ${matches.length}전).${formSuffix}`
+      : `${cal} ${year}년 ${seasonText}, ${sectA.name}과(와) ${sectB.name}의 문파 비무에서 ${winnerSect.name}이(가) ${matches.length}전 끝에 승리를 거두었다.${formSuffix}`
   });
 
   return {
@@ -1183,13 +1460,15 @@ export function simulateSectMatch(state, sectAId, sectBId, options = {}) {
     winnerSectName: winnerSect.name,
     loserSectName: loserSect.name,
     schismMeta,
+    formationA: formationA.active ? formationA : null,
+    formationB: formationB.active ? formationB : null,
     matches,
     log
   };
 }
 
 // =========================================================
-// 7. 전면 문파전 (혈원 전쟁 · 약탈 · 비급 잔결 · 신물 탈취 · 멸문 유적화)
+// 8. 전면 문파전 (합격진 · 약탈 · 비급 잔결 · 신물 탈취 · 멸문 유적화)
 // =========================================================
 export function simulateSectWar(state, attackerSectId, defenderSectId, options = {}) {
   const attacker = state.sects?.[attackerSectId];
@@ -1214,6 +1493,9 @@ export function simulateSectWar(state, attackerSectId, defenderSectId, options =
     return { ok: false, reason: "교전 가능한 활동 문도가 없습니다." };
   }
 
+  const formationA = evaluateFormationSynergy(state, planA);
+  const formationB = evaluateFormationSynergy(state, planB);
+
   const matches = [];
   const casualties = [];
   let idxA = 0;
@@ -1233,13 +1515,13 @@ export function simulateSectWar(state, attackerSectId, defenderSectId, options =
       applyState: true,
       artAId: slotA.artId,
       artBId: slotB.artId,
+      formationA: formationA.active && formationA.memberIds.includes(fA.id) ? formationA : null,
+      formationB: formationB.active && formationB.memberIds.includes(fB.id) ? formationB : null,
       startHpA: hpA,
       startHpB: hpB
     });
 
-    if (duel.lethalKill) {
-      casualties.push(duel.loserId);
-    }
+    if (duel.lethalKill) casualties.push(duel.loserId);
 
     matches.push({
       matchNo: matches.length + 1,
@@ -1266,9 +1548,14 @@ export function simulateSectWar(state, attackerSectId, defenderSectId, options =
   const silverLoot = Math.round((loser.resources.silver || 0) * 0.28);
   loser.resources.silver = Math.max(0, (loser.resources.silver || 0) - silverLoot);
   winner.resources.silver += silverLoot;
-  winner.resources.reputation += 45;
-  winner.historyScore += 40;
-  loser.resources.reputation = Math.max(0, loser.resources.reputation - 40);
+  winner.resources.reputation += 35 + (loser.tier || 0) * 8;
+  loser.resources.reputation = Math.max(0, loser.resources.reputation - 35);
+
+  // 일대명문 이상 세력이나 동급 이상 상대를 전면전으로 꺾으면 천하 공적 인정
+  if ((loser.tier || 0) >= 2 && (loser.tier || 0) >= (winner.tier || 0)) {
+    const ms = ensureMilestones(winner);
+    ms.majorFeats += 1;
+  }
 
   attacker.relations[defender.id] = clamp((attacker.relations[defender.id] || 0) - 35, -100, 100);
   defender.relations[attacker.id] = clamp((defender.relations[attacker.id] || 0) - 35, -100, 100);
@@ -1281,8 +1568,8 @@ export function simulateSectWar(state, attackerSectId, defenderSectId, options =
       relic.ownerSectId = winner.id;
       winner.relicIds = winner.relicIds || [];
       if (!winner.relicIds.includes(plunderedRelicId)) winner.relicIds.push(plunderedRelicId);
-      winner.resources.reputation += 35;
-      loser.resources.reputation = Math.max(0, loser.resources.reputation - 55);
+      winner.resources.reputation += 30;
+      loser.resources.reputation = Math.max(0, loser.resources.reputation - 50);
       attacker.relations[defender.id] = -100;
       defender.relations[attacker.id] = -100;
     }
@@ -1339,21 +1626,20 @@ export function simulateSectWar(state, attackerSectId, defenderSectId, options =
     };
   }
 
+  syncHistoryScore(state, winner);
+  syncHistoryScore(state, loser);
+
   const year = state.meta.worldYear;
   const cal = getCal(state);
   const seasonText = SEASONS[state.meta.season] || "";
   const schismMeta = detectSchismMatchMeta(state, attacker, defender);
   const extraNotes = [];
+  if (formationA.active) extraNotes.push(`${attacker.name} ${formationA.name}`);
+  if (formationB.active) extraNotes.push(`${defender.name} ${formationB.name}`);
   if (casualties.length > 0) extraNotes.push(`전사자 ${casualties.length}명 발생`);
-  if (plunderedRelicId && state.relics?.[plunderedRelicId]) {
-    extraNotes.push(`문파 신물 '${state.relics[plunderedRelicId].name}' 탈취`);
-  }
-  if (plunderedArtId && state.martialArts?.[plunderedArtId]) {
-    extraNotes.push(`비급 '${state.martialArts[plunderedArtId].name}' 약탈`);
-  }
-  if (fragmentedArtId && state.martialArts?.[fragmentedArtId]) {
-    extraNotes.push(`'${state.martialArts[fragmentedArtId].name}' 소실로 잔결화`);
-  }
+  if (plunderedRelicId && state.relics?.[plunderedRelicId]) extraNotes.push(`신물 '${state.relics[plunderedRelicId].name}' 탈취`);
+  if (plunderedArtId && state.martialArts?.[plunderedArtId]) extraNotes.push(`비급 '${state.martialArts[plunderedArtId].name}' 약탈`);
+  if (fragmentedArtId && state.martialArts?.[fragmentedArtId]) extraNotes.push(`'${state.martialArts[fragmentedArtId].name}' 잔결화`);
   if (defenderExtinct) extraNotes.push(`${loser.name} 멸문`);
 
   const log = pushCombatLog(state, {
@@ -1373,7 +1659,9 @@ export function simulateSectWar(state, attackerSectId, defenderSectId, options =
       plunderedArtId,
       fragmentedArtId,
       defenderExtinct,
-      schismMeta
+      schismMeta,
+      formationA: formationA.active ? formationA : null,
+      formationB: formationB.active ? formationB : null
     },
     narrative: `${cal} ${year}년 ${seasonText}, ${attacker.name}과(와) ${defender.name}의 전면 혈전에서 ${winner.name}이(가) 승리했다.${extraNotes.length ? ` (${extraNotes.join(" · ")})` : ""}`
   });
@@ -1385,6 +1673,8 @@ export function simulateSectWar(state, attackerSectId, defenderSectId, options =
     winnerSectName: winner.name,
     loserSectName: loser.name,
     schismMeta,
+    formationA: formationA.active ? formationA : null,
+    formationB: formationB.active ? formationB : null,
     matches,
     casualties,
     silverLoot,
