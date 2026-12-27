@@ -218,7 +218,7 @@ export function getTalentInfo(char) {
 }
 
 // =========================================================
-// 2. 특수 체질 12종 (절맥 역전 3 · 무학신병 3 · 내공도감 3 · 이단특수 3)
+// 2. 특수 체질 12종 + 문파 궁합 매칭 엔진 (v5.1)
 // =========================================================
 export const CONSTITUTIONS = {
   yin_block: {
@@ -412,6 +412,185 @@ export function getConstitutionInfo(char) {
     activeDesc: awakened ? (spec.awakenedDesc || spec.desc) : spec.desc,
     speedMult: awakened ? (spec.speedMultAwakened || 1.0) : (spec.speedMultSealed || 1.0),
     effectiveLimitBonus: awakened ? (spec.limitBonus || 0) : 0
+  };
+}
+
+// 문파의 소장 비급·계열·묘리·속성·성향 프로파일 추출
+function getSectMartialProfile(state, sect) {
+  const categories = new Set();
+  const styles = new Set();
+  const elements = new Set();
+  const roles = new Set();
+  let intactCount = 0;
+  let hasForbidden = false;
+
+  for (const artId of sect?.ownedArtIds || []) {
+    const a = state?.martialArts?.[artId];
+    if (!a || a.integrity === "lost") continue;
+    categories.add(a.category);
+    if (a.styleTag) styles.add(a.styleTag);
+    if (a.element) elements.add(a.element);
+    roles.add(getArtSlotRole(a.category));
+    if (a.integrity === "intact") intactCount += 1;
+    if (a.isForbidden) hasForbidden = true;
+  }
+
+  return {
+    categories,
+    styles,
+    elements,
+    roles,
+    intactCount,
+    hasForbidden,
+    alignment: sect?.alignment || "중립",
+    orgType: sect?.orgType || "문파",
+    tier: Number(sect?.tier) || 0,
+    libraryLv: Number(sect?.facilities?.library) || 0,
+    apothecaryLv: Number(sect?.facilities?.apothecary) || 0,
+    trainingLv: Number(sect?.facilities?.trainingGround) || 0
+  };
+}
+
+// 12종 체질 ↔ 문파 궁합 점수 계산 (0 ~ 100)
+export function scoreConstitutionSectFit(state, conOrChar, sect) {
+  const empty = { score: 0, matched: false, label: "무관", reasons: [] };
+  if (!sect || !conOrChar) return empty;
+
+  const rawCon = conOrChar.constitution !== undefined ? conOrChar.constitution : conOrChar;
+  if (!rawCon) return empty;
+  const id = typeof rawCon === "string" ? rawCon : rawCon.id;
+  if (!id || !CONSTITUTIONS[id]) return empty;
+
+  const weaponSpecialty = typeof rawCon === "object" ? rawCon.weaponSpecialty || null : null;
+  const p = getSectMartialProfile(state, sect);
+  let score = 0;
+  const reasons = [];
+
+  const hasAnyCat = (arr) => arr.some((c) => p.categories.has(c));
+
+  if (id === "yin_block") {
+    if (p.elements.has("음")) { score += 45; reasons.push("음·한기 무공 보유"); }
+    if (hasAnyCat(["내가심법", "속성기공", "장법", "음공·진법"])) { score += 28; reasons.push("내공·장법·음공 계열"); }
+    if (p.styles.has("유")) { score += 12; reasons.push("유(柔) 묘리 조화"); }
+    if (p.alignment === "정파" || p.alignment === "중립") score += 8;
+  } else if (id === "yang_block") {
+    if (p.elements.has("양")) { score += 45; reasons.push("양·화기 무공 보유"); }
+    if (p.styles.has("강") || p.styles.has("패")) { score += 25; reasons.push("강·패(剛覇) 외공 기풍"); }
+    if (hasAnyCat(["속성기공", "도법", "권법", "장법", "호신외공"])) { score += 20; reasons.push("강맹 외공·기공 계열"); }
+  } else if (id === "poison_body") {
+    if (p.categories.has("독공") || p.elements.has("독")) { score += 55; reasons.push("독공 비전 보유"); }
+    if (p.alignment === "사파" || p.alignment === "마교") { score += 22; reasons.push("독맥 수용 성향"); }
+    if (p.categories.has("암기술")) { score += 12; reasons.push("암기·독술 연계"); }
+    if (p.apothecaryLv >= 2) { score += 10; reasons.push("약방 단약 지원"); }
+  } else if (id === "martial_body") {
+    if (p.intactCount >= 3) { score += 28; reasons.push("다채로운 장경각 비급"); }
+    if (p.roles.size >= 3) { score += 24; reasons.push("내·외·신법 균형 체계"); }
+    if (p.tier >= 2) { score += 20; reasons.push("일대명문 이상 무학 기반"); }
+    if (p.trainingLv >= 2) { score += 16; reasons.push("우수한 연무장 환경"); }
+  } else if (id === "weapon_heart") {
+    if (weaponSpecialty) {
+      if (p.categories.has(weaponSpecialty)) {
+        score += 68;
+        reasons.push(`주력 ${weaponSpecialty} 일치`);
+      }
+    } else if (hasAnyCat(WEAPON_HEART_CHOICES)) {
+      score += 54;
+      reasons.push("검·도·창 병기 무학 보유");
+    }
+    if (p.orgType === "문파" || p.orgType === "세가") { score += 12; reasons.push("정통 병기 전승"); }
+  } else if (id === "iron_bones") {
+    if (p.categories.has("호신외공")) { score += 40; reasons.push("호신외공 비전"); }
+    if (hasAnyCat(["권법", "장법", "지·조법", "각·퇴법", "봉·곤법"])) { score += 30; reasons.push("권각·봉곤 외공 계열"); }
+    if (p.styles.has("중") || p.styles.has("강")) { score += 15; reasons.push("중·강(重剛) 기풍"); }
+    if (p.orgType === "방파") { score += 12; reasons.push("방파 실전 외공"); }
+  } else if (id === "dao_embryo") {
+    if (hasAnyCat(["내가심법", "속성기공", "음공·진법"])) { score += 36; reasons.push("내공·심법 수련 전통"); }
+    if (p.alignment === "정파" || p.alignment === "중립") { score += 22; reasons.push("정심 구도 성향"); }
+    if (p.libraryLv >= 2) { score += 18; reasons.push("풍부한 장경각 학문"); }
+    if (p.orgType === "문파") { score += 12; reasons.push("정통 문파 수련"); }
+  } else if (id === "open_meridians") {
+    if (hasAnyCat(["내가심법", "속성기공"])) { score += 46; reasons.push("내가심법·속성기공 보유"); }
+    if (p.alignment === "정파") { score += 20; reasons.push("정통 내공 가풍"); }
+    if (p.apothecaryLv >= 1 || p.trainingLv >= 2) { score += 14; reasons.push("체계적 내공 육성"); }
+  } else if (id === "yin_yang_harmony") {
+    if (p.elements.has("음") && p.elements.has("양")) { score += 72; reasons.push("음·양 양속성 비급 겸비"); }
+    else if (p.elements.has("음") || p.elements.has("양")) { score += 32; reasons.push("속성 기공 기반"); }
+    if (p.roles.has("inner") && p.roles.has("attack")) { score += 20; reasons.push("내외 겸수 체계"); }
+    if (p.tier >= 2) score += 10;
+  } else if (id === "poison_immune") {
+    if (p.categories.has("독공") || p.elements.has("독")) { score += 45; reasons.push("독공 계열 활용"); }
+    if (p.apothecaryLv >= 2) { score += 28; reasons.push("약방 영단·약재 기반"); }
+    if (p.categories.has("암기술")) { score += 16; reasons.push("암기·독술 문파"); }
+  } else if (id === "killing_star") {
+    if (p.alignment === "사파" || p.alignment === "마교") { score += 40; reasons.push("사파·마교 패도 기풍"); }
+    if (p.styles.has("패") || p.hasForbidden) { score += 30; reasons.push("패도·금기 살초 보유"); }
+    if (hasAnyCat(["도법", "암기술", "지·조법"])) { score += 20; reasons.push("살상 특화 무학"); }
+  } else if (id === "spirit_eye") {
+    if (hasAnyCat(["암기술", "기문병기", "음공·진법", "보법", "경공"])) { score += 45; reasons.push("기문·신법·암기 계열"); }
+    if (p.styles.has("변") || p.styles.has("환")) { score += 24; reasons.push("변·환(變幻) 초식 묘리"); }
+    if (p.libraryLv >= 2) { score += 12; reasons.push("비급 연구·복원 기반"); }
+  }
+
+  const finalScore = Math.min(100, Math.max(0, Math.round(score)));
+  const label =
+    finalScore >= 65 ? "천생연분" :
+    finalScore >= 42 ? "높은 궁합" :
+    finalScore >= 22 ? "무난한 궁합" : "무관";
+
+  return {
+    score: finalScore,
+    matched: finalScore >= 42,
+    label,
+    reasons
+  };
+}
+
+// 문파 성향·소장 비급에 맞춰 특수 체질을 추첨 (70% 궁합 가중 · 30% 완전 랜덤)
+export function rollConstitutionForSect(state, sect, options = {}) {
+  const chance = options.chance ?? 0.052;
+  if (Math.random() > chance) return null;
+
+  const affinityRatio = options.affinityRatio ?? 0.72;
+  if (!sect || Math.random() > affinityRatio) {
+    return rollConstitution({ chance: 1 });
+  }
+
+  const profile = getSectMartialProfile(state, sect);
+  const ownedWeapons = WEAPON_HEART_CHOICES.filter((w) => profile.categories.has(w));
+  const list = Object.values(CONSTITUTIONS);
+
+  const weighted = list.map((c) => {
+    const sampleCon =
+      c.id === "weapon_heart"
+        ? { id: c.id, weaponSpecialty: ownedWeapons[0] || null }
+        : { id: c.id };
+    const fit = scoreConstitutionSectFit(state, sampleCon, sect);
+    const mult = fit.score >= 60 ? 3.8 : fit.score >= 40 ? 2.4 : fit.score >= 20 ? 1.15 : 0.25;
+    return { spec: c, weight: Math.max(0.2, c.weight * mult) };
+  });
+
+  const total = weighted.reduce((s, w) => s + w.weight, 0);
+  let r = Math.random() * total;
+  let picked = weighted[0].spec;
+  for (const w of weighted) {
+    r -= w.weight;
+    if (r <= 0) {
+      picked = w.spec;
+      break;
+    }
+  }
+
+  let weaponSpecialty = null;
+  if (picked.id === "weapon_heart") {
+    weaponSpecialty = ownedWeapons.length > 0
+      ? ownedWeapons[Math.floor(Math.random() * ownedWeapons.length)]
+      : WEAPON_HEART_CHOICES[Math.floor(Math.random() * WEAPON_HEART_CHOICES.length)];
+  }
+
+  return {
+    id: picked.id,
+    awakened: !picked.needsAwakening,
+    weaponSpecialty
   };
 }
 
