@@ -13,6 +13,210 @@ export const REALM_NAMES = [
 
 export const TIER_NAMES = ["초막", "지방문관", "일대명문", "대문파", "천하명문"];
 
+// =========================================================
+// 0. 정사마(정파 · 사파 · 마교 · 중립) 진영 핵심 규칙 중앙 정의
+// =========================================================
+export const ALIGNMENT_RULES = {
+  정파: {
+    key: "정파",
+    title: "정파 (正派 · 정종 축적)",
+    summary: "초반 수련은 묵직하나 절정+ 돌파(+5%)·주화입마(-30%)·심마 정화(2배)에 강세. 의협·위기 명성 +25%, 배분 순리 승계 중시, 금기 마공 엄금.",
+    earlyTrainMult: 0.95,
+    lateTrainMult: 1.0,
+    highRankBreakAdd: 0.05,
+    highRankBreakMult: 1.0,
+    qiDeviationMult: 0.70,
+    demonDecayMult: 2.0,
+    realCombatMult: 1.0,
+    trickArtBonus: 0,
+    allowForbiddenPublic: false,
+    repGainMult: 1.25,
+    commissionSilverMult: 1.0,
+    escortIncomeMult: 1.0,
+    warLootMult: 1.0,
+    assassinCostMult: 1.0,
+    extraIntelOnAction: false,
+    betrayalRiskMult: 0.85,
+    successionRule: "hierarchy",
+    neutralDipShield: false
+  },
+  사파: {
+    key: "사파",
+    title: "사파 (邪派 · 속성 실리)",
+    summary: "삼류~일류 수련·숙련 +25%, 독·암기·기문·변/환 위력 +8%, 의뢰 은자 +25%, 살수 청부 -25%, 자릿세 요구 해금. 대신 절정+ 벽이 두껍고(×0.85·내상+25%) 적자·약한 수장에 배신 1.5배.",
+    earlyTrainMult: 1.25,
+    lateTrainMult: 1.0,
+    highRankBreakAdd: 0,
+    highRankBreakMult: 0.85,
+    qiDeviationMult: 1.25,
+    demonDecayMult: 0.9,
+    realCombatMult: 1.0,
+    trickArtBonus: 0.08,
+    allowForbiddenPublic: false,
+    repGainMult: 0.92,
+    commissionSilverMult: 1.25,
+    escortIncomeMult: 1.0,
+    warLootMult: 1.15,
+    assassinCostMult: 0.75,
+    extraIntelOnAction: true,
+    betrayalRiskMult: 1.50,
+    successionRule: "merit",
+    neutralDipShield: false
+  },
+  마교: {
+    key: "마교",
+    title: "마교 (魔教 · 극한 패도)",
+    summary: "전 구간 수련 +15%, 실전 전투력 +10%, 약탈 +40%, 금기 마공 발각 면제, 고유 [고독·혈전 수련] 해금, 최강자 지명 강자존 승계. 대신 표국 수입 -15%·정파·관부와 상시 적대.",
+    earlyTrainMult: 1.15,
+    lateTrainMult: 1.15,
+    highRankBreakAdd: 0,
+    highRankBreakMult: 1.0,
+    qiDeviationMult: 1.15,
+    demonDecayMult: 0.75,
+    realCombatMult: 1.10,
+    trickArtBonus: 0,
+    allowForbiddenPublic: true,
+    repGainMult: 1.0,
+    commissionSilverMult: 0.95,
+    escortIncomeMult: 0.85,
+    warLootMult: 1.40,
+    assassinCostMult: 0.90,
+    extraIntelOnAction: false,
+    betrayalRiskMult: 1.10,
+    successionRule: "strongest",
+    neutralDipShield: false
+  },
+  중립: {
+    key: "중립",
+    title: "중립 (中立 · 가업 자중)",
+    summary: "수련·돌파 패널티가 없으며 정파·사파 어느 진영과 교류·연혼해도 반대 진영의 외교 감점 파장이 발생하지 않습니다.",
+    earlyTrainMult: 1.0,
+    lateTrainMult: 1.0,
+    highRankBreakAdd: 0,
+    highRankBreakMult: 1.0,
+    qiDeviationMult: 1.0,
+    demonDecayMult: 1.15,
+    realCombatMult: 1.0,
+    trickArtBonus: 0,
+    allowForbiddenPublic: false,
+    repGainMult: 1.0,
+    commissionSilverMult: 1.0,
+    escortIncomeMult: 1.05,
+    warLootMult: 1.0,
+    assassinCostMult: 1.0,
+    extraIntelOnAction: false,
+    betrayalRiskMult: 0.95,
+    successionRule: "hierarchy",
+    neutralDipShield: true
+  }
+};
+
+export function getAlignmentRule(sectOrAlignment) {
+  const key = typeof sectOrAlignment === "string" ? sectOrAlignment : sectOrAlignment?.alignment;
+  return ALIGNMENT_RULES[key] || ALIGNMENT_RULES["중립"];
+}
+
+// 전 사망 경로 및 세이브 로드 시 장문인 공석 자동 감지 · 후계자 배너/승계 복구 헬퍼
+const LEADER_ROLE_BY_ORG = {
+  문파: "장문인",
+  세가: "가주",
+  방파: "방주",
+  교단: "교주"
+};
+
+export function syncSectLeaderVacancy(state, sectId, options = {}) {
+  const sect = sectId ? state?.sects?.[sectId] : null;
+  if (!sect || sect.status !== "active") return { vacant: false };
+
+  const curLeader = sect.leaderId ? state.characters?.[sect.leaderId] : null;
+  const isLeaderValid = Boolean(
+    curLeader &&
+    curLeader.sectId === sect.id &&
+    curLeader.status !== "dead" &&
+    curLeader.status !== "retired" &&
+    !curLeader.crippled
+  );
+
+  if (isLeaderValid) {
+    if (sect.isPlayer && state.world?.pendingSuccession?.sectId === sect.id) {
+      state.world.pendingSuccession = null;
+    }
+    return { vacant: false };
+  }
+
+  const formerLeaderId = options.formerLeaderId || sect.leaderId || null;
+  const formerLeader = formerLeaderId ? state.characters?.[formerLeaderId] : null;
+  const formerLeaderName =
+    options.formerLeaderName ||
+    (formerLeader ? `${formerLeader.familyName || ""}${formerLeader.givenName || ""}` : "선대 수장");
+  const reason = options.reason || (formerLeader?.status === "retired" ? "은거 선위" : "타계 · 유고");
+
+  sect.leaderId = null;
+
+  const livingMembers = Object.values(state.characters || {}).filter(
+    (c) => c.sectId === sect.id && c.status !== "dead" && !c.crippled
+  );
+  if (livingMembers.length === 0) {
+    if (sect.isPlayer && state.world?.pendingSuccession?.sectId === sect.id) {
+      state.world.pendingSuccession = null;
+    }
+    return { vacant: true, noCandidates: true };
+  }
+
+  if (sect.isPlayer) {
+    if (!state.world.pendingSuccession) {
+      state.world.pendingSuccession = {
+        sectId: sect.id,
+        formerLeaderId,
+        formerLeaderName,
+        reason,
+        year: state.meta?.worldYear || 1
+      };
+    }
+    return { vacant: true, pendingSuccession: state.world.pendingSuccession };
+  }
+
+  // NPC 세력 자동 승계 (정사마 승계 규칙 반영)
+  const nonRetired = livingMembers.filter((c) => c.status !== "retired");
+  const pool = nonRetired.length > 0 ? nonRetired : livingMembers;
+  const rule = getAlignmentRule(sect);
+
+  pool.sort((a, b) => {
+    if (rule.successionRule === "strongest") {
+      // 마교: 무력(경지·능력치) 절대 최강자 승계
+      const scoreA = (a.realm?.rankIndex || 0) * 100 + (a.stats?.physique || 50) + (a.stats?.insight || 50);
+      const scoreB = (b.realm?.rankIndex || 0) * 100 + (b.stats?.physique || 50) + (b.stats?.insight || 50);
+      return scoreB - scoreA;
+    }
+    if (rule.successionRule === "merit") {
+      // 사파: 경지·실력·야망 우선
+      return (
+        (b.realm?.rankIndex || 0) - (a.realm?.rankIndex || 0) ||
+        (b.ambition || 50) - (a.ambition || 50) ||
+        (a.joinOrder ?? 9999) - (b.joinOrder ?? 9999)
+      );
+    }
+    // 정파·중립: 배분·입문 서열 우선
+    return (
+      (a.absGen ?? 99) - (b.absGen ?? 99) ||
+      (b.realm?.rankIndex || 0) - (a.realm?.rankIndex || 0) ||
+      (a.joinOrder ?? 9999) - (b.joinOrder ?? 9999)
+    );
+  });
+
+  const heir = pool[0];
+  if (heir) {
+    if (heir.status === "retired") heir.status = "active";
+    sect.leaderId = heir.id;
+    heir.role = LEADER_ROLE_BY_ORG[sect.orgType] || "장문인";
+    heir.loyalty = 100;
+    if (sect.lineage) sect.lineage.generationCount = (sect.lineage.generationCount || 1) + 1;
+    return { vacant: false, autoHeirId: heir.id };
+  }
+
+  return { vacant: true };
+}
+
 // 경지별 질적 무학 경계 (전투 서사 · 상세 UI · 반로환동 연동)
 export const REALM_QUALITATIVE_STAGES = [
   { rankIndex: 0, label: "외공 단련 · 단전 축기", combatDesc: "근골과 기본 초식을 익혀 단전에 갓 내공을 모으는 단계" },
@@ -30,7 +234,7 @@ export function getRealmQualitativeStage(rankIndex) {
   return REALM_QUALITATIVE_STAGES[idx];
 }
 
-// 문파 위상 승급 심사 기준 (재설계된 명성 · 역사 점수 공식에 동기화)
+// 문파 위상 승급 심사 기준
 export const SECT_TIER_REQUIREMENTS = {
   1: { score: 170, rep: 40,  members: 4, longevity: 5,  fastLongevity: 0,  reqRank: 2 },
   2: { score: 310, rep: 140, members: 5, longevity: 22, fastLongevity: 8,  reqRank: 2 },
@@ -93,17 +297,12 @@ export const FORBIDDEN_ART_TYPES = {
   }
 };
 
-// 경지별 기본 돌파 성공률
 const BASE_BREAKTHROUGH_RATES = [0.68, 0.44, 0.28, 0.16, 0.10, 0.055, 0.025, 0.012];
-
-// 천하 생존 고수 포화 기준
 const GLOBAL_SCARCITY_SOFT_CAP = [999, 999, 38, 18, 9, 4, 2, 1];
-
-// 문파 위상(tier 0~4)별 기본 지원 경지 (초과 시 9:1 감쇠)
 const SECT_TIER_CEILING = [1, 2, 3, 5, 6];
 
 // =========================================================
-// 1. 재능 6등급 (수련 속도 배율 · 천부 한계 경지)
+// 1. 재능 6등급
 // =========================================================
 export const TALENT_GRADES = {
   ordinary: {
@@ -218,7 +417,7 @@ export function getTalentInfo(char) {
 }
 
 // =========================================================
-// 2. 특수 체질 12종 + 문파 궁합 매칭 엔진 (v5.1)
+// 2. 특수 체질 12종 + 문파 궁합 매칭 엔진
 // =========================================================
 export const CONSTITUTIONS = {
   yin_block: {
@@ -415,7 +614,6 @@ export function getConstitutionInfo(char) {
   };
 }
 
-// 문파의 소장 비급·계열·묘리·속성·성향 프로파일 추출
 function getSectMartialProfile(state, sect) {
   const categories = new Set();
   const styles = new Set();
@@ -451,7 +649,6 @@ function getSectMartialProfile(state, sect) {
   };
 }
 
-// 12종 체질 ↔ 문파 궁합 점수 계산 (0 ~ 100)
 export function scoreConstitutionSectFit(state, conOrChar, sect) {
   const empty = { score: 0, matched: false, label: "무관", reasons: [] };
   if (!sect || !conOrChar) return empty;
@@ -545,7 +742,6 @@ export function scoreConstitutionSectFit(state, conOrChar, sect) {
   };
 }
 
-// 문파 성향·소장 비급에 맞춰 특수 체질을 추첨 (70% 궁합 가중 · 30% 완전 랜덤)
 export function rollConstitutionForSect(state, sect, options = {}) {
   const chance = options.chance ?? 0.052;
   if (Math.random() > chance) return null;
@@ -686,7 +882,7 @@ export function getCategoryPreset(category) {
 }
 
 // =========================================================
-// 4. 새 역사 점수 공식 및 투명한 항목별 산출 내역 계산기
+// 4. 역사 점수 공식 및 항목별 산출 내역
 // =========================================================
 export function calculateSectHistoryBreakdown(state, sect) {
   if (!sect) {
@@ -706,17 +902,11 @@ export function calculateSectHistoryBreakdown(state, sect) {
   const hasActiveGenius = living.some((m) => isCenturyGeniusChar(m));
   const isSupreme = Boolean(state.world?.supremeSect?.active && state.world.supremeSect.sectId === sect.id);
 
-  // 1) 존속 연수 (최대 200점 · 100년 존속 시 만점)
   const longevityScore = Math.min(200, Math.floor(longevity * 2));
-
-  // 2) 세대 계승 (1대당 20점 · 최대 120점)
   const genCount = Math.max(1, Number(sect.lineage?.generationCount) || 1);
   const generationScore = Math.min(120, genCount * 20);
-
-  // 3) 당대 고수층 (최고 경지 × 48 + 2인자 경지 × 22)
   const masterScore = topRank * 48 + secondRank * 22;
 
-  // 4) 자파 창안 · 진화 절학 (남의 비급 수집·도굴은 0점! 오직 자파 기원 최대 4종만 인정)
   const ownCreatedArts = (sect.ownedArtIds || [])
     .map((id) => state.martialArts?.[id])
     .filter((a) => a && a.integrity !== "lost" && a.originSectId === sect.id);
@@ -728,20 +918,16 @@ export function calculateSectHistoryBreakdown(state, sect) {
   const originalArtScore = artPointsList.reduce((sum, v) => sum + v, 0);
   const hasEvolvedArt = ownCreatedArts.some((a) => (a.evolution?.generation || 1) >= 2 && a.integrity === "intact");
 
-  // 5) 선대 유산 및 문파 신물
   const legacyCount = Object.values(state.legacies || {}).filter((l) => l.sectId === sect.id).length;
   const relicCount = (sect.relicIds || []).filter((id) => state.relics?.[id]?.ownerSectId === sect.id).length;
   const heritageScore = Math.min(100, legacyCount * 16) + relicCount * 35;
 
-  // 6) 천하 공적 (비무대회 우승 · 위기 해결 · 자연경 등)
   const majorFeats = Number(sect.milestones?.majorFeats) || 0;
   const featScore = majorFeats * 85;
 
-  // 7) 당대 명성 반영 (기존 0.55 무제한 -> 0.20, 상한 180점으로 벼락출세 차단)
   const rep = Math.max(0, Number(sect.resources?.reputation) || 0);
   const repScore = Math.min(180, Math.floor(rep * 0.20));
 
-  // 8) 만고천재 · 천하제일문파 위광
   const specialScore = (hasActiveGenius ? 90 : 0) + (isSupreme ? 180 : 0);
 
   const total =
@@ -788,10 +974,10 @@ export function calculateSectHistoryBreakdown(state, sect) {
 // =========================================================
 export function getYearRealmCap(year) {
   const y = Math.max(1, Number(year) || 1);
-  if (y <= 100) return 2; // 일류
-  if (y <= 300) return 4; // 초절정
-  if (y <= 500) return 6; // 현경
-  return 7; // 자연경
+  if (y <= 100) return 2;
+  if (y <= 300) return 4;
+  if (y <= 500) return 6;
+  return 7;
 }
 
 export function getYearRealmCapInfo(year) {
@@ -851,17 +1037,15 @@ export function evaluateRealmBreakthroughRules(state, char, targetRank, options 
   const seclusionBonus = Number(char?.realm?.seclusionBonus) || 0;
   const hasLegacy = Boolean(char?.mentorLegacyId) || (sect ? Object.values(state.legacies || {}).some((l) => l.sectId === sect.id) : false);
 
-  // 0) 심마(心魔) 검증: 심마 40 이상이면 절정(3) 이상 경지 돌파 차단
   if (innerDemon >= 40 && targetRank >= 3) {
     return {
       allowed: false,
-      reason: `심마(${innerDemon}/100)가 마음을 어지럽혀 ${REALM_NAMES[targetRank]} 돌파가 막혔습니다. 폐관수련으로 심마를 정화하거나 원수를 갚아 집념을 해소하세요.`,
+      reason: `심마(${innerDemon}/100)가 마음을 어지럽혀 ${REALM_NAMES[targetRank]} 돌파가 막혔습니다. 폐관수련·문답으로 심마를 정화하거나 원수를 갚아 집념을 해소하세요.`,
       personalCeiling,
       sectCeiling
     };
   }
 
-  // 1) 자연경(7) 501년+ 및 700년 주기
   let naturalCycleMult = 1;
   if (targetRank === 7) {
     const gate = getNaturalRealmGateStatus(state);
@@ -871,7 +1055,6 @@ export function evaluateRealmBreakthroughRules(state, char, targetRank, options 
     naturalCycleMult = isCenturyGeniusChar(char) ? 0.65 : 0.28;
   }
 
-  // 2) 시대(연도) 상한 검증 — 천재/각성체질 + 촉매 시 +1단계 역천 파격 돌파 허용
   let eraBreakthrough = false;
   let eraMult = 1;
   if (targetRank > yearCap) {
@@ -894,7 +1077,6 @@ export function evaluateRealmBreakthroughRules(state, char, targetRank, options 
     eraMult = 0.22 + (fortune / 100) * 0.14;
   }
 
-  // 3) 개인 천부 한계 검증 — 영약 · 폐관/유산 · 천운 돈오로 파경 허용
   let personalLimitBreak = false;
   let personalMult = 1;
   if (targetRank > personalCeiling) {
@@ -922,7 +1104,6 @@ export function evaluateRealmBreakthroughRules(state, char, targetRank, options 
     personalMult = Math.min(0.68, fortuneFactor + daoBoost + elixirBoost);
   }
 
-  // 4) 문파 위상 9:1 규칙
   const overSteps = Math.max(0, targetRank - sectCeiling);
   const tierMultiplier = overSteps > 0 ? Number(Math.pow(0.11, overSteps).toFixed(4)) : 1;
   const tierWarning =
@@ -930,7 +1111,6 @@ export function evaluateRealmBreakthroughRules(state, char, targetRank, options 
       ? `문파 위상 지원 경지(${REALM_NAMES[sectCeiling]})를 ${overSteps}단계 초과해 9:1 감쇠(×${tierMultiplier.toFixed(2)}) 적용`
       : null;
 
-  // 5) 천하 생존 고수 희소성 감쇠
   const aliveAtTarget = Object.values(state.characters || {}).filter(
     (c) => c.status !== "dead" && (c.realm?.rankIndex ?? 0) >= targetRank
   ).length;
