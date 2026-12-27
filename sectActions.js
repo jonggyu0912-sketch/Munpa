@@ -6,6 +6,8 @@ import {
   ELEMENT_TAGS,
   SECT_POSITIONS,
   FORBIDDEN_ART_TYPES,
+  getAlignmentRule,
+  syncSectLeaderVacancy,
   getCategoryPreset,
   normalizeArtCategory,
   getArtSlotRole,
@@ -32,6 +34,7 @@ import {
   getPrimaryArtEntry,
   getCharacterGearBonus,
   tryAwardJianghuTitle,
+  simulateDuel,
   simulateSectWar
 } from "./combat.js";
 import { createForbiddenArt } from "./jianghuEvents.js";
@@ -69,7 +72,7 @@ export const FACILITY_CONFIG = {
     baseCost: 280,
     costScale: 1.85,
     minRepPerLevel: 35,
-    desc: "초막 이후 안정적 분기 수입 확보 및 재야 객경 초빙 보정"
+    desc: "유지비 없는 핵심 수익 시설 (Lv.1 80 / Lv.2 190 / Lv.3 340 / Lv.4 540 / Lv.5 800냥 · 거점 통제 시 +20%)"
   }
 };
 
@@ -114,6 +117,8 @@ const ROLE_BY_ORG = {
 const SEASONS = ["", "봄", "여름", "가을", "겨울"];
 const REALM_EXP_RATE_BY_RANK = [0.29, 0.17, 0.10, 0.06, 0.036, 0.022, 0.014, 0.008];
 const ORDINAL_SENIOR = ["대", "이", "삼", "사", "오", "육", "칠", "팔", "구", "십"];
+const ESCORT_INCOME_TABLE = [0, 80, 190, 340, 540, 800];
+const TIER_BASE_INCOME_TABLE = [0, 50, 130, 260, 450];
 
 function clamp(val, min, max) {
   return Math.max(min, Math.min(max, val));
@@ -209,6 +214,106 @@ export function setBond(charA, charB, type, score, reason, mutual = true) {
     charB.bonds = charB.bonds || {};
     charB.bonds[charA.id] = { type, score: clamp(Math.round(score), -100, 100), reason };
   }
+}
+
+// =========================================================
+// 0. 문파 분기 수지(수입·지출) 투명 산출기 (표국 대폭 상향 · 유지비 합리화)
+// =========================================================
+export function getSectEconomyBreakdown(state, sect = null) {
+  const s = sect || getPlayerSect(state);
+  if (!s) {
+    return {
+      tierIncome: 0,
+      escortIncome: 0,
+      repIncome: 0,
+      vassalTributeIn: 0,
+      baseIncome: 0,
+      memberUpkeep: 0,
+      facilityUpkeep: 0,
+      suzerainTributeOut: 0,
+      upkeep: 0,
+      netSilver: 0,
+      isWinter: false,
+      isLocked: false,
+      controlsRegion: false
+    };
+  }
+
+  const isWinter = state.meta.season === 4;
+  const isLocked = Boolean(s.seclusionLock);
+  const policy = s.policy || "balanced";
+  const alignRule = getAlignmentRule(s);
+
+  const trainingLv = Number(s.facilities?.trainingGround) || 0;
+  const libraryLv = Number(s.facilities?.library) || 0;
+  const apothecaryLv = Number(s.facilities?.apothecary) || 0;
+  const escortLv = clamp(Number(s.facilities?.escortAgency) || 0, 0, 5);
+
+  const controlsRegion = Boolean(state.world?.regions?.[s.regionId]?.controllerSectId === s.id);
+
+  let tierIncome = 0;
+  let escortIncome = 0;
+  let repIncome = 0;
+
+  if (!isLocked) {
+    tierIncome = TIER_BASE_INCOME_TABLE[clamp(Number(s.tier) || 0, 0, 4)] || 0;
+    const rawEscort = ESCORT_INCOME_TABLE[escortLv] || 0;
+    const regionAdjustedEscort = controlsRegion ? Math.round(rawEscort * 1.20) : rawEscort;
+    escortIncome = Math.round(regionAdjustedEscort * alignRule.escortIncomeMult);
+    repIncome = Math.floor((s.resources?.reputation || 0) * ((s.tier || 0) === 0 ? 0.04 : 0.12));
+  }
+
+  let operatingIncome = tierIncome + escortIncome + repIncome;
+  if (policy === "mercantile") operatingIncome = Math.round(operatingIncome * 1.28);
+  if ((s.courtFavor || 0) <= -30) operatingIncome = Math.round(operatingIncome * 0.88);
+
+  let vassalTributeIn = 0;
+  for (const vid of s.vassalIds || []) {
+    const vSect = state.sects?.[vid];
+    if (vSect && vSect.status === "active") vassalTributeIn += 28 + (vSect.tier || 0) * 18;
+  }
+
+  const baseIncome = operatingIncome + vassalTributeIn;
+
+  const aliveMembers = Object.values(state.characters || {}).filter(
+    (c) => c.sectId === s.id && c.status !== "dead"
+  );
+
+  let memberUpkeep = 0;
+  for (const m of aliveMembers) {
+    const con = getConstitutionInfo(m);
+    const base = m.status === "retired" ? 6 : m.recruitType === "guest" ? 20 : 10;
+    const winterExtra = isWinter && !(con?.id === "yang_block" && con.awakened) ? 1.20 : 1.0;
+    memberUpkeep += Math.round(base * winterExtra);
+  }
+
+  // 표국은 자체 수익 시설이므로 유지비 제외 · 나머지 3시설은 단계당 5냥
+  const facilityUpkeep = Math.round((trainingLv + libraryLv + apothecaryLv) * 5 * (isWinter ? 1.15 : 1.0));
+
+  let suzerainTributeOut = 0;
+  if (s.suzerainId && state.sects?.[s.suzerainId]?.status === "active") {
+    suzerainTributeOut = Math.max(10, Math.round(baseIncome * 0.15));
+  }
+
+  let upkeep = memberUpkeep + facilityUpkeep + suzerainTributeOut;
+  if (policy === "secluded") upkeep = Math.round(upkeep * 0.80);
+  if (isLocked) upkeep = Math.round(upkeep * 0.55);
+
+  return {
+    tierIncome,
+    escortIncome,
+    repIncome,
+    vassalTributeIn,
+    baseIncome,
+    memberUpkeep,
+    facilityUpkeep,
+    suzerainTributeOut,
+    upkeep,
+    netSilver: baseIncome - upkeep,
+    isWinter,
+    isLocked,
+    controlsRegion
+  };
 }
 
 // =========================================================
@@ -459,8 +564,129 @@ export function toggleEquipGear(state, charId, gearId) {
 }
 
 // =========================================================
-// 3. 문파 내부 운영 4종 (봉문 · 4대 보직 · 임종 전공 · 사문 정리)
+// 3. 문파 내부 운영 · 정사마 고유 행동 (마교 고독·혈전 수련 / 사파 자릿세 요구)
 // =========================================================
+export function holdBloodTrial(state, charAId, charBId) {
+  const sect = getPlayerSect(state);
+  const cA = state.characters?.[charAId];
+  const cB = state.characters?.[charBId];
+  if (!sect || sect.alignment !== "마교") {
+    return { ok: false, reason: "고독·혈전 수련은 마교(교단) 성향 세력 전용 수련법입니다." };
+  }
+  if (!cA || !cB || cA.id === cB.id || cA.sectId !== sect.id || cB.sectId !== sect.id) {
+    return { ok: false, reason: "서로 다른 두 명의 본 문파 제자를 선택해 주세요." };
+  }
+  if (cA.status !== "active" || cB.status !== "active" || cA.crippled || cB.crippled) {
+    return { ok: false, reason: "활동 중인 건강한 제자들만 혈전 수련에 투입할 수 있습니다." };
+  }
+  if ((sect.lastBloodTrialYear || 0) >= state.meta.worldYear) {
+    return { ok: false, reason: "고독·혈전 수련은 1년에 한 번만 거행할 수 있습니다." };
+  }
+
+  sect.lastBloodTrialYear = state.meta.worldYear;
+  const duel = simulateDuel(state, cA.id, cB.id, {
+    lethal: false,
+    isRealCombat: true,
+    applyState: true
+  });
+  if (!duel.ok) return duel;
+
+  const winner = state.characters[duel.winnerId];
+  const loser = state.characters[duel.loserId];
+
+  // 승자: 극한의 실전 도태로 대폭 성장
+  winner.realm.exp = Number(clamp((winner.realm.exp || 0) + 14, 0, 100).toFixed(2));
+  winner.realm.seclusionBonus = Number(clamp((winner.realm.seclusionBonus || 0) + 0.08, 0, 0.28).toFixed(3));
+  winner.innerDemon = clamp((winner.innerDemon || 0) + 6, 0, 100);
+  const wArt = getPrimaryArtEntry(state, winner)?.art;
+  if (wArt && winner.learnedArts?.[wArt.id]) {
+    const cap = wArt.integrity === "fragmented" ? 75 : wArt.integrity === "draft" ? 60 : 100;
+    winner.learnedArts[wArt.id].mastery = clamp(winner.learnedArts[wArt.id].mastery + 9, 0, cap);
+  }
+
+  // 패자: 부상·심마를 안고 독기를 품음
+  loser.realm.exp = Number(clamp((loser.realm.exp || 0) + 4.5, 0, 100).toFixed(2));
+  loser.stats.hp = Math.max(12, Math.min(loser.stats.hp, Math.round(loser.stats.maxHp * 0.38)));
+  loser.status = "injured";
+  loser.innerDemon = clamp((loser.innerDemon || 0) + 9, 0, 100);
+
+  const log = pushLog(state, {
+    type: "blood_trial_held",
+    importance: 2,
+    refs: { sectIds: [sect.id], charIds: [winner.id, loser.id] },
+    outcome: { winnerId: winner.id, loserId: loser.id, rounds: duel.roundsPlayed },
+    narrative: `${getCal(state)} ${state.meta.worldYear}년 ${SEASONS[state.meta.season] || ""}, ${sect.name}의 연무장에서 고독·혈전 수련이 열려 ${fullName(winner)}이(가) ${fullName(loser)}을(를) 꺾고 피비린내 속에 무공을 한 단계 끌어올렸다 (경험치+14% · 숙련+9% · 돌파+8%).`
+  });
+
+  return { ok: true, winnerName: fullName(winner), loserName: fullName(loser), duel, log };
+}
+
+export function extortSectTribute(state, targetSectId) {
+  const sect = getPlayerSect(state);
+  const target = state.sects?.[targetSectId];
+  if (!sect || sect.alignment !== "사파") {
+    return { ok: false, reason: "보호비(자릿세) 요구는 사파 성향 세력 전용 외교 행동입니다." };
+  }
+  if (sect.seclusionLock) return { ok: false, reason: "문파 봉문 중에는 자릿세를 거둘 수 없습니다." };
+  if (!target || target.status !== "active" || target.isPlayer) {
+    return { ok: false, reason: "자릿세를 요구할 대상 세력이 아닙니다." };
+  }
+  if ((sect.lastExtortYear || 0) >= state.meta.worldYear) {
+    return { ok: false, reason: "타 문파 자릿세 요구는 1년에 한 번만 시도할 수 있습니다." };
+  }
+  if ((target.tier || 0) > (sect.tier || 0) + 1) {
+    return { ok: false, reason: "본 문파보다 위상이 훨씬 높은 대세력은 협박에 굴복하지 않습니다." };
+  }
+
+  sect.lastExtortYear = state.meta.worldYear;
+  const year = state.meta.worldYear;
+  const cal = getCal(state);
+  const seasonText = SEASONS[state.meta.season] || "";
+
+  const scoreRatio = (sect.historyScore || 50) / Math.max(40, target.historyScore || 50);
+  const chance = clamp(0.38 + (scoreRatio - 0.85) * 0.42 + ((sect.tier || 0) - (target.tier || 0)) * 0.14, 0.18, 0.88);
+  const success = Math.random() < chance;
+
+  sect.relations[target.id] = clamp((sect.relations[target.id] || 0) - (success ? 26 : 38), -100, 100);
+  target.relations[sect.id] = clamp((target.relations[sect.id] || 0) - (success ? 26 : 38), -100, 100);
+
+  if (success) {
+    const demand = 85 + (target.tier || 0) * 50;
+    const paid = Math.min(Math.max(45, target.resources.silver || 0), demand);
+    target.resources.silver = Math.max(0, (target.resources.silver || 0) - paid);
+    sect.resources.silver += paid;
+    sect.resources.intel = (sect.resources.intel || 0) + 1;
+
+    // 정파 세력들이 사파의 횡포에 소폭 반감
+    for (const other of Object.values(state.sects || {})) {
+      if (!other.isPlayer && other.status === "active" && other.alignment === "정파") {
+        sect.relations[other.id] = clamp((sect.relations[other.id] || 0) - 4, -100, 100);
+        other.relations[sect.id] = clamp((other.relations[sect.id] || 0) - 4, -100, 100);
+      }
+    }
+
+    const log = pushLog(state, {
+      type: "sapa_extortion_success",
+      importance: 2,
+      refs: { sectIds: [sect.id, target.id] },
+      outcome: { silverGain: paid },
+      narrative: `${cal} ${year}년 ${seasonText}, ${sect.name}이(가) 무력을 앞세워 ${target.name}에서 보호비 명목으로 은자 ${paid}냥과 지역 정보(+1)를 뜯어냈다.`
+    });
+    return { ok: true, success: true, silverGain: paid, log };
+  }
+
+  sect.resources.reputation = Math.max(0, sect.resources.reputation - 5);
+  syncHistoryScore(state, sect);
+  const log = pushLog(state, {
+    type: "sapa_extortion_fail",
+    importance: 2,
+    refs: { sectIds: [sect.id, target.id] },
+    outcome: { success: false },
+    narrative: `${cal} ${year}년 ${seasonText}, ${sect.name}이(가) ${target.name}에 자릿세를 요구했으나 매몰차게 거절당하고 원한만 깊어졌다.`
+  });
+  return { ok: true, success: false, silverGain: 0, log };
+}
+
 export function startSectSeclusionLock(state, years = 3) {
   const sect = getPlayerSect(state);
   if (!sect || sect.status !== "active") return { ok: false, reason: "문파를 찾을 수 없습니다." };
@@ -600,14 +826,11 @@ export function transmitQiOnDeathbed(state, elderId, heirId) {
   elder.timeline.deathYear = year;
 
   if (wasLeader) {
-    sect.leaderId = null;
-    state.world.pendingSuccession = {
-      sectId: sect.id,
+    syncSectLeaderVacancy(state, sect.id, {
       formerLeaderId: elder.id,
       formerLeaderName: elderName,
-      reason: "전공 좌화",
-      year
-    };
+      reason: "전공 좌화"
+    });
   }
 
   const rankDiff = Math.max(0, (elder.realm.rankIndex || 0) - (heir.realm.rankIndex || 0));
@@ -734,7 +957,7 @@ export function punishDisciple(state, charId, mode = "expel") {
 }
 
 // =========================================================
-// 4. 사문 문답 · 타 문파 논무(論武) 깨달음 시스템 (v5.1)
+// 4. 사문 문답 · 타 문파 논무(論武) 깨달음 시스템
 // =========================================================
 export function applyDialogueEnlightenment(state, options = {}) {
   const { seeker, partner, sourceLabel = "논무 문답", triggerOverride = null } = options;
@@ -777,7 +1000,6 @@ export function applyDialogueEnlightenment(state, options = {}) {
   let insightUp = false;
 
   if (isCrossSect) {
-    // 타 문파 논무: 타산지석 (경험치 · 돌파 보정 · 낮은 확률로 오성 +1)
     expGain = Number((3.0 + Math.random() * 3.0 + (diffStyleOrCat ? 1.2 : 0)).toFixed(2));
     btBonusAdd = Number((0.06 + Math.random() * 0.06).toFixed(3));
     if ((seeker.realm.bottleneckTurns || 0) > 0) bottleneckCut = 2;
@@ -790,7 +1012,6 @@ export function applyDialogueEnlightenment(state, options = {}) {
       partnerSect.relations[seekerSect.id] = clamp((partnerSect.relations[seekerSect.id] || 0) + 4, -100, 100);
     }
   } else if (isMasterOrElder) {
-    // 직속 사부 · 태상장로: 병목 해소 & 돌파 깨달음 특화
     expGain = Number((2.2 + Math.random() * 1.8).toFixed(2));
     btBonusAdd = Number((0.06 + Math.random() * 0.06).toFixed(3));
     if ((seeker.realm.bottleneckTurns || 0) > 0) {
@@ -798,13 +1019,11 @@ export function applyDialogueEnlightenment(state, options = {}) {
     }
     if ((seeker.innerDemon || 0) > 0) demonDrop = 8;
   } else if (isUncle) {
-    // 사백 · 사숙: 색다른 관점으로 초식 숙련도 대폭 상승
     expGain = Number((1.6 + Math.random() * 1.6).toFixed(2));
     btBonusAdd = Number((0.04 + Math.random() * 0.04).toFixed(3));
     masteryGain = 6 + Math.floor(Math.random() * 5);
     if ((seeker.realm.bottleneckTurns || 0) > 0) bottleneckCut = 1;
   } else {
-    // 대사형 · 사형제: 초식 보완 + 유대 · 심마 진정
     expGain = Number((1.5 + Math.random() * 1.4).toFixed(2));
     btBonusAdd = Number((0.03 + Math.random() * 0.03).toFixed(3));
     masteryGain = 5 + Math.floor(Math.random() * 4);
@@ -814,7 +1033,6 @@ export function applyDialogueEnlightenment(state, options = {}) {
     }
   }
 
-  // 실제 능력치·수치 반영
   const prevExp = Number(seeker.realm.exp) || 0;
   seeker.realm.exp = Number(clamp(prevExp + expGain, 0, 100).toFixed(2));
 
@@ -839,10 +1057,12 @@ export function applyDialogueEnlightenment(state, options = {}) {
 
   seeker.realm.seclusionBonus = Number(clamp((seeker.realm.seclusionBonus || 0) + btBonusAdd, 0, 0.28).toFixed(3));
   if (demonDrop > 0) {
-    seeker.innerDemon = Math.max(0, (seeker.innerDemon || 0) - demonDrop);
+    const alignRule = getAlignmentRule(seekerSect);
+    const effDrop = Math.round(demonDrop * (alignRule.demonDecayMult >= 1.5 ? 1.3 : 1.0));
+    seeker.innerDemon = Math.max(0, (seeker.innerDemon || 0) - effDrop);
+    demonDrop = effDrop;
   }
 
-  // 대화 중 인연 형성·심화
   if (!seeker.bonds?.[partner.id] && Math.random() < 0.45) {
     const bType = isMasterOrElder || isUncle ? "respect" : "sworn";
     const bReason = isCrossSect
@@ -953,7 +1173,6 @@ export function getDialoguePartners(state, charId) {
   const partners = [];
   const added = new Set([seeker.id]);
 
-  // 1) 사문 내 사부 · 태상장로 · 사백/사숙 · 대사형/사형제
   const sectPeers = Object.values(state.characters || {})
     .filter(
       (c) =>
@@ -984,7 +1203,6 @@ export function getDialoguePartners(state, charId) {
     });
   }
 
-  // 2) 타 문파 인연(지기·도려·은인·라이벌) 및 우호 문파(+30) 대표 고수 (봉문 중엔 제외)
   if (!sect.seclusionLock) {
     for (const [oid, bond] of Object.entries(seeker.bonds || {})) {
       if (added.has(oid) || bond.type === "nemesis") continue;
@@ -1081,7 +1299,6 @@ export function holdMartialDialogue(state, charId, partnerId) {
     return { ok: true, enlightened: true, ...res };
   }
 
-  // 깨달음까지 닿지는 못했어도 소소한 수련 감각과 심경 안정 획득
   seeker.realm.exp = Number(clamp((seeker.realm.exp || 0) + 1.4, 0, 100).toFixed(2));
   if (seekerArt && seeker.learnedArts?.[seekerArt.id]) {
     const cap = seekerArt.integrity === "fragmented" ? 75 : seekerArt.integrity === "draft" ? 60 : 100;
@@ -1099,7 +1316,7 @@ export function holdMartialDialogue(state, charId, partnerId) {
 }
 
 // =========================================================
-// 5. 제자 수련 (전공장로 · 봉문 · 금기 마공 가속/심마 · 숙련 100 각성 · 별호)
+// 5. 제자 수련 (정사마 수련 배율 반영 · 전공장로 · 봉문 · 금기 마공)
 // =========================================================
 export function getMasterMentorshipBonus(state, char) {
   if (!char?.sectId) return 0;
@@ -1153,6 +1370,7 @@ export function trainDisciple(state, charId, options = {}) {
   const eff = getEffectiveStats(state, char);
   const talent = getTalentInfo(char);
   const con = eff.con;
+  const alignRule = getAlignmentRule(sect);
   const trainingLv = Number(sect.facilities?.trainingGround) || 0;
   const policy = sect.policy || "balanced";
   const policyMult = policy === "strict" ? 1.25 : 1.0;
@@ -1181,6 +1399,7 @@ export function trainDisciple(state, charId, options = {}) {
   const artWeight = focus === "art" ? 1.38 : focus === "realm" ? 0.62 : 1.0;
 
   const curRank = clamp(char.realm?.rankIndex ?? 0, 0, REALM_EXP_RATE_BY_RANK.length - 1);
+  const alignTrainMult = curRank <= 2 ? alignRule.earlyTrainMult : alignRule.lateTrainMult;
   const rankRate = REALM_EXP_RATE_BY_RANK[curRank];
   const baseUnit = (eff.insight * 0.072 + eff.mind * 0.025) * (1 + trainingLv * 0.11) * (1 + masterBonus);
 
@@ -1198,6 +1417,7 @@ export function trainDisciple(state, charId, options = {}) {
         talent.speedMult *
         conSpeedMult *
         talentWallMult *
+        alignTrainMult *
         realmWeight *
         policyMult *
         seclusionLockMult *
@@ -1230,7 +1450,7 @@ export function trainDisciple(state, charId, options = {}) {
     const masteryCap = art.integrity === "fragmented" ? 75 : art.integrity === "draft" ? 60 : 100;
     if (entry.mastery >= masteryCap) continue;
 
-    let specialMult = 1;
+    let specialMult = curRank <= 2 && alignRule.key === "사파" ? 1.20 : 1;
     if (eff.legacy?.bonus?.specialtyCategory === art.category) specialMult *= 1.20;
     if (con?.id === "martial_body") specialMult *= 1.40;
     if (con?.id === "open_meridians" && (art.category === "내가심법" || art.category === "속성기공")) {
@@ -1504,7 +1724,7 @@ export function treatDisciple(state, charId, options = {}) {
 }
 
 // =========================================================
-// 7. 강호 의뢰 (잡일 명성 대폭 축소 · 외무당주 보정 · 봉문 차단 · 유적 마공 기연)
+// 7. 강호 의뢰 (정사마 보수·명성·정보 차별화 · 사망 시 장문인 공석 복구)
 // =========================================================
 export function getCommissionLimit(sect) {
   const tier = Number(sect?.tier) || 0;
@@ -1535,7 +1755,7 @@ export function refreshCommissions(state) {
       title: `${regName} 산중 약초 채집`,
       type: "herb",
       targetPower: 165 + tier * 35,
-      silverReward: 22 + tier * 8,
+      silverReward: 24 + tier * 8,
       repReward: 0,
       herbReward: isWinter ? 1 : 2,
       intelReward: 1,
@@ -1546,7 +1766,7 @@ export function refreshCommissions(state) {
       title: `${regName} 영세 상단 행로 호위`,
       type: "escort",
       targetPower: 235 + tier * 65,
-      silverReward: 48 + tier * 22,
+      silverReward: 52 + tier * 24,
       repReward: 2 + Math.floor(tier / 2),
       herbReward: 0,
       intelReward: 1,
@@ -1557,7 +1777,7 @@ export function refreshCommissions(state) {
       title: `${regName} 실종 상인 수색`,
       type: "search",
       targetPower: 205 + tier * 55,
-      silverReward: 36 + tier * 15,
+      silverReward: 40 + tier * 16,
       repReward: 2,
       herbReward: 1,
       intelReward: 2,
@@ -1568,7 +1788,7 @@ export function refreshCommissions(state) {
       title: `${regName} 외곽 흑도 산적 토벌`,
       type: "bandit",
       targetPower: 345 + tier * 85,
-      silverReward: 78 + tier * 32,
+      silverReward: 84 + tier * 34,
       repReward: 7 + tier * 2,
       herbReward: 1,
       intelReward: 1,
@@ -1579,7 +1799,7 @@ export function refreshCommissions(state) {
       title: `${regName} 호족 가문 대리 비무`,
       type: "proxy_duel",
       targetPower: 310 + tier * 80,
-      silverReward: 72 + tier * 28,
+      silverReward: 78 + tier * 30,
       repReward: 6 + tier * 2,
       herbReward: 0,
       intelReward: 1,
@@ -1590,7 +1810,7 @@ export function refreshCommissions(state) {
       title: `${regName} 위조 비급 감정 의뢰`,
       type: "appraisal",
       targetPower: 190 + tier * 45,
-      silverReward: 34 + tier * 16,
+      silverReward: 38 + tier * 16,
       repReward: 1,
       herbReward: 0,
       intelReward: 2,
@@ -1601,7 +1821,7 @@ export function refreshCommissions(state) {
       title: `${regName} 흉년 곡물 수송대 방어`,
       type: "grain",
       targetPower: 270 + tier * 70,
-      silverReward: 45 + tier * 20,
+      silverReward: 48 + tier * 22,
       repReward: 8 + tier * 2,
       herbReward: 0,
       intelReward: 1,
@@ -1612,7 +1832,7 @@ export function refreshCommissions(state) {
       title: `${regName} 도적단 두목 야습 암살`,
       type: "assassinate",
       targetPower: 390 + tier * 95,
-      silverReward: 95 + tier * 36,
+      silverReward: 100 + tier * 38,
       repReward: 5 + tier,
       herbReward: 1,
       intelReward: 2,
@@ -1626,7 +1846,7 @@ export function refreshCommissions(state) {
       title: `${regName} 설산 맹수 떼 토벌`,
       type: "beast",
       targetPower: 295 + tier * 75,
-      silverReward: 62 + tier * 25,
+      silverReward: 66 + tier * 26,
       repReward: 5 + tier,
       herbReward: 2,
       intelReward: 0,
@@ -1640,7 +1860,7 @@ export function refreshCommissions(state) {
       type: "courier",
       targetSectId: friendlySect.id,
       targetPower: 260 + tier * 65,
-      silverReward: 50 + tier * 20,
+      silverReward: 55 + tier * 22,
       repReward: 3 + tier,
       herbReward: 0,
       intelReward: 2,
@@ -1654,7 +1874,7 @@ export function refreshCommissions(state) {
       type: "spy_trade",
       targetSectId: rivalSect.id,
       targetPower: 280 + tier * 70,
-      silverReward: 68 + tier * 24,
+      silverReward: 74 + tier * 26,
       repReward: 1,
       herbReward: 0,
       intelReward: 3,
@@ -1678,7 +1898,7 @@ export function refreshCommissions(state) {
       ruinId: ruin.id,
       regionId: ruin.regionId,
       targetPower: 410 + tier * 90,
-      silverReward: 65 + tier * 28,
+      silverReward: 72 + tier * 30,
       repReward: 10 + tier * 2,
       herbReward: 2,
       intelReward: 2,
@@ -1816,6 +2036,7 @@ export function resolveCommissionDilemma(state, choiceKey) {
 
 function finalizeCommission(state, comm, char, dilemma) {
   const sect = getPlayerSect(state);
+  const alignRule = getAlignmentRule(sect);
   const pow = calculateCombatPower(state, char).total;
   const con = getConstitutionInfo(char);
   const ratio = pow / Math.max(100, comm.targetPower);
@@ -1850,15 +2071,16 @@ function finalizeCommission(state, comm, char, dilemma) {
       sect.commissionsDoneThisTurn = (sect.commissionsDoneThisTurn || 0) + 1;
       char.actedCommissionTurn = state.meta.turn;
       sect.resources.silver += 55;
-      sect.resources.reputation = Math.max(0, sect.resources.reputation - 6);
+      const repLoss = sect.alignment === "정파" ? 10 : 6;
+      sect.resources.reputation = Math.max(0, sect.resources.reputation - repLoss);
       syncHistoryScore(state, sect);
       const log = pushLog(state, {
         type: "commission_dilemma",
         importance: 1,
         refs: { sectIds: [sect.id], charIds: [char.id] },
-        narrative: `${getCal(state)} ${state.meta.worldYear}년 ${SEASONS[state.meta.season] || ""}, ${fullName(char)}이(가) '${comm.title}' 중 흑도의 회유를 받아들여 은자 55냥을 챙기고 철수했다 (명성 -6).`
+        narrative: `${getCal(state)} ${state.meta.worldYear}년 ${SEASONS[state.meta.season] || ""}, ${fullName(char)}이(가) '${comm.title}' 중 흑도의 회유를 받아들여 은자 55냥을 챙기고 철수했다 (명성 -${repLoss}).`
       });
-      return { ok: true, success: true, silverGain: 55, repGain: -6, log };
+      return { ok: true, success: true, silverGain: 55, repGain: -repLoss, log };
     }
     if (ck === "fight") { extraRep += 5; extraInjuryRisk += 0.12; dilemmaNote = "흑도의 회유를 뿌리치고 정면 돌파했다."; }
     if (ck === "share") { extraIntel += 2; extraHerbs += 1; dilemmaNote = "약초꾼과 수확을 나누고 산중 지형을 익혔다."; }
@@ -1907,8 +2129,10 @@ function finalizeCommission(state, comm, char, dilemma) {
   const name = fullName(char);
 
   if (success) {
-    let silverGain = Math.max(0, comm.silverReward + extraSilver);
+    let silverGain = Math.max(0, Math.round((comm.silverReward + extraSilver) * alignRule.commissionSilverMult));
     let repGain = comm.repReward + extraRep;
+    if (repGain > 0) repGain = Math.round(repGain * alignRule.repGainMult);
+
     if (policy === "mercantile") silverGain = Math.round(silverGain * 1.28);
     if (policy === "chivalrous") {
       repGain = Math.round(repGain * 1.35);
@@ -1926,7 +2150,11 @@ function finalizeCommission(state, comm, char, dilemma) {
     }
 
     const herbsGain = (comm.herbReward || 0) + extraHerbs;
-    const intelGain = (comm.intelReward || 0) + extraIntel + (hasSteward && Math.random() < 0.35 ? 1 : 0);
+    const intelGain =
+      (comm.intelReward || 0) +
+      extraIntel +
+      (hasSteward && Math.random() < 0.35 ? 1 : 0) +
+      (alignRule.extraIntelOnAction ? 1 : 0);
 
     sect.resources.silver += silverGain;
     sect.resources.reputation = Math.max(0, sect.resources.reputation + repGain);
@@ -2010,8 +2238,14 @@ function finalizeCommission(state, comm, char, dilemma) {
   let died = false;
   if (comm.riskLevel === "위험" && ratio < 0.7 && Math.random() < 0.14 && con?.id !== "iron_bones") {
     char.status = "dead";
+    char.activity = null;
     char.timeline.deathYear = year;
     died = true;
+    syncSectLeaderVacancy(state, sect.id, {
+      formerLeaderId: char.id,
+      formerLeaderName: name,
+      reason: "의뢰 수행 중 순직"
+    });
   }
 
   const log = pushLog(state, {
@@ -2063,7 +2297,6 @@ export function recruitApprentice(state, masterId = null) {
 
   const repShift = Math.min(0.4, (sect.resources.reputation || 0) / 1000);
   const talentGrade = rollTalentGrade({ sectTier: sect.tier || 0, bonusShift: repShift, allowCentury: false });
-  // 문파의 무공 계열·속성·성향에 맞춘 체질 추첨 (72% 궁합 가중 · 28% 랜덤)
   const con = rollConstitutionForSect(state, sect, { chance: 0.062, affinityRatio: 0.72 });
   const isHighTalent = talentGrade === "prodigy" || talentGrade === "genius";
 
@@ -2173,7 +2406,9 @@ export function rewardDisciple(state, charId, silverCost = 50) {
   }
 
   sect.resources.silver -= silverCost;
-  const gain = 12 + Math.floor(silverCost / 25) * 2;
+  // 사파는 은자 포상에 충성도 반응이 더 큼
+  const baseGain = 12 + Math.floor(silverCost / 25) * 2;
+  const gain = sect.alignment === "사파" ? Math.round(baseGain * 1.45) : baseGain;
   char.loyalty = clamp((char.loyalty ?? 60) + gain, 0, 100);
 
   const jealous = triggerFavoritismJealousy(state, sect, char, "은자 포상");
@@ -2328,7 +2563,7 @@ export function recruitWanderer(state, targetCharId, options = {}) {
 }
 
 // =========================================================
-// 9. 직속 사부 배정 · 은거 · 후계 지명 · 유람 · 폐관(심마 정화 포함)
+// 9. 직속 사부 배정 · 은거 · 정사마 후계 승계(은거 복귀 지원) · 유람 · 폐관
 // =========================================================
 export function assignDirectMaster(state, charId, masterId) {
   const sect = getPlayerSect(state);
@@ -2375,7 +2610,7 @@ export function retireCharacter(state, charId) {
 
   const wasLeader = sect.leaderId === char.id;
   const activeOthers = Object.values(state.characters || {}).filter(
-    (c) => c.sectId === sect.id && c.id !== char.id && c.status !== "dead" && c.status !== "retired"
+    (c) => c.sectId === sect.id && c.id !== char.id && c.status !== "dead" && c.status !== "retired" && !c.crippled
   );
   if (wasLeader && activeOthers.length === 0) {
     return { ok: false, reason: "뒤를 이을 활동 제자가 없어 수장이 은거할 수 없습니다." };
@@ -2386,14 +2621,11 @@ export function retireCharacter(state, charId) {
   char.role = "태상장로";
 
   if (wasLeader) {
-    sect.leaderId = null;
-    state.world.pendingSuccession = {
-      sectId: sect.id,
+    syncSectLeaderVacancy(state, sect.id, {
       formerLeaderId: char.id,
       formerLeaderName: fullName(char),
-      reason: "은거 선위",
-      year: state.meta.worldYear
-    };
+      reason: "은거 선위"
+    });
   }
 
   const log = pushLog(state, {
@@ -2408,20 +2640,48 @@ export function retireCharacter(state, charId) {
 }
 
 export function resolveSuccession(state, heirCharId) {
-  const pending = state.world.pendingSuccession;
   const sect = getPlayerSect(state);
+  if (!sect) return { ok: false, reason: "문파 정보를 찾을 수 없습니다." };
+
+  // 세이브 복구 등으로 pendingSuccession이 누락되었더라도 공석이면 즉시 허용
+  if (!state.world.pendingSuccession) {
+    syncSectLeaderVacancy(state, sect.id);
+  }
+  const pending = state.world.pendingSuccession;
   const heir = state.characters?.[heirCharId];
 
-  if (!pending || !sect || !heir || heir.sectId !== sect.id || heir.status === "dead" || heir.status === "retired") {
+  if (!pending || !heir || heir.sectId !== sect.id || heir.status === "dead" || heir.crippled) {
     return { ok: false, reason: "적합한 후계자 후보가 아닙니다." };
+  }
+
+  const nonRetiredAlive = Object.values(state.characters || {}).filter(
+    (c) => c.sectId === sect.id && c.status !== "dead" && c.status !== "retired" && !c.crippled
+  );
+  // 활동 제자가 있는데 은거 원로를 고르려는 경우만 제한, 활동 제자가 전무하면 은거 태상장로의 비상 복귀 승계 허용!
+  if (heir.status === "retired" && nonRetiredAlive.length > 0) {
+    return { ok: false, reason: "활동 가능한 후계 제자가 있으므로 은거한 태상장로는 비상 시에만 복귀할 수 있습니다." };
   }
 
   const prevHierarchy = getSectHierarchy(state, sect.id);
   const wasHeadSenior = prevHierarchy.headSeniorId === heir.id;
+  const returnedFromRetirement = heir.status === "retired";
+  const alignRule = getAlignmentRule(sect);
+
+  if (returnedFromRetirement || heir.status === "roaming" || heir.status === "secluded") {
+    heir.status = "active";
+    heir.activity = null;
+  }
 
   for (const k of Object.keys(sect.positions || {})) {
     if (sect.positions[k] === heir.id) sect.positions[k] = null;
   }
+
+  const members = Object.values(state.characters || {}).filter(
+    (c) => c.sectId === sect.id && c.id !== heir.id && c.status !== "dead" && c.status !== "retired" && !c.crippled
+  );
+  const heirPower = calculateCombatPower(state, heir).total;
+  const maxOtherPower = members.length ? Math.max(...members.map((m) => calculateCombatPower(state, m).total)) : 0;
+  const isStrongest = heirPower >= maxOtherPower;
 
   sect.leaderId = heir.id;
   heir.role = ROLE_BY_ORG[sect.orgType] || "장문인";
@@ -2434,38 +2694,70 @@ export function resolveSuccession(state, heirCharId) {
   syncHistoryScore(state, sect);
 
   const disgruntled = [];
-  const members = Object.values(state.characters || {}).filter(
-    (c) => c.sectId === sect.id && c.id !== heir.id && c.status !== "dead" && c.status !== "retired"
-  );
 
-  for (const m of members) {
-    const bypassedSeniorGen = typeof m.absGen === "number" && m.absGen < heir.absGen;
-    const bypassedSameGenSenior =
-      typeof m.absGen === "number" &&
-      m.absGen === heir.absGen &&
-      (m.joinOrder ?? 9999) < (heir.joinOrder ?? 9999);
-    const higherRealmOrAmbitious =
-      m.realm.rankIndex > heir.realm.rankIndex || (m.ambition >= 72 && m.realm.rankIndex >= heir.realm.rankIndex);
+  if (alignRule.successionRule === "strongest") {
+    // 마교: 철두철미한 강자존 승계 (무력 1위면 배분 무관 불만 0 · 전체 충성 +10)
+    for (const m of members) {
+      const mPow = calculateCombatPower(state, m).total;
+      if (isStrongest) {
+        m.loyalty = clamp((m.loyalty ?? 70) + 10, 0, 100);
+      } else if (mPow > heirPower) {
+        const drop = 20 + Math.floor(Math.max(0, m.ambition - 40) * 0.25);
+        m.loyalty = clamp((m.loyalty ?? 70) - drop, 0, 100);
+        setBond(m, heir, "rival", -65, "더 약한 자가 교주 자리에 오른 데 대한 강자존 반발", false);
+        disgruntled.push(fullName(m));
+      }
+    }
+  } else if (alignRule.successionRule === "merit") {
+    // 사파: 경지·실력 우선 (배분 건너뛰어도 무력 1위면 크게 문제 없음)
+    for (const m of members) {
+      const mPow = calculateCombatPower(state, m).total;
+      if (mPow > heirPower * 1.05 || (m.realm.rankIndex > heir.realm.rankIndex)) {
+        const drop = 14 + Math.floor(Math.max(0, m.ambition - 45) * 0.22);
+        m.loyalty = clamp((m.loyalty ?? 70) - drop, 0, 100);
+        setBond(m, heir, "rival", -55, "실력이 못 미치는 수장 승계에 대한 불만", false);
+        disgruntled.push(fullName(m));
+      } else if (isStrongest) {
+        m.loyalty = clamp((m.loyalty ?? 70) + 6, 0, 100);
+      }
+    }
+  } else {
+    // 정파 · 중립: 배분(일대 대사형) 순리 승계 중시
+    for (const m of members) {
+      const bypassedSeniorGen = typeof m.absGen === "number" && m.absGen < heir.absGen;
+      const bypassedSameGenSenior =
+        typeof m.absGen === "number" &&
+        m.absGen === heir.absGen &&
+        (m.joinOrder ?? 9999) < (heir.joinOrder ?? 9999);
+      const higherRealmOrAmbitious =
+        m.realm.rankIndex > heir.realm.rankIndex || (m.ambition >= 72 && m.realm.rankIndex >= heir.realm.rankIndex);
 
-    if (bypassedSeniorGen || bypassedSameGenSenior || higherRealmOrAmbitious) {
-      const drop = (bypassedSeniorGen ? 18 : bypassedSameGenSenior ? 14 : 10) + Math.floor(Math.max(0, m.ambition - 45) * 0.22);
-      m.loyalty = clamp((m.loyalty ?? 70) - drop, 0, 100);
-      setBond(m, heir, "rival", -55, "장문 후계 승계에서 밀려난 데 따른 앙금", false);
-      disgruntled.push(fullName(m));
-    } else if (wasHeadSenior) {
-      m.loyalty = clamp((m.loyalty ?? 70) + 5, 0, 100);
+      if (bypassedSeniorGen || bypassedSameGenSenior || higherRealmOrAmbitious) {
+        const drop = (bypassedSeniorGen ? 18 : bypassedSameGenSenior ? 14 : 10) + Math.floor(Math.max(0, m.ambition - 45) * 0.22);
+        m.loyalty = clamp((m.loyalty ?? 70) - drop, 0, 100);
+        setBond(m, heir, "rival", -55, "장문 후계 승계에서 밀려난 데 따른 앙금", false);
+        disgruntled.push(fullName(m));
+      } else if (wasHeadSenior) {
+        m.loyalty = clamp((m.loyalty ?? 70) + 6, 0, 100);
+      }
     }
   }
 
   state.world.pendingSuccession = null;
 
-  const disNote = disgruntled.length > 0 ? ` 배분이나 실력에서 밀려난 ${disgruntled.join(", ")} 사이에 날 선 불만이 감돌았다.` : "";
+  const retireNote = returnedFromRetirement ? " 비상 시국에 은거를 풀고 복귀해 " : " ";
+  const alignNote =
+    alignRule.successionRule === "strongest" && isStrongest
+      ? " 절대 강자의 등극에 교도들이 일제히 부복했다."
+      : disgruntled.length > 0
+        ? ` 승계 결과에 불만을 품은 ${disgruntled.join(", ")} 사이에 날 선 기류가 감돌았다.`
+        : "";
   const log = pushLog(state, {
     type: "sect_succession",
     importance: 3,
     refs: { sectIds: [sect.id], charIds: [heir.id] },
-    outcome: { heirId: heir.id, generation: sect.lineage.generationCount, disgruntled },
-    narrative: `${getCal(state)} ${state.meta.worldYear}년 ${SEASONS[state.meta.season] || ""}, ${fullName(heir)}이(가) ${sect.name} 제${sect.lineage.generationCount}대 ${heir.role} 자리에 올랐다.${disNote}`
+    outcome: { heirId: heir.id, generation: sect.lineage.generationCount, disgruntled, returnedFromRetirement },
+    narrative: `${getCal(state)} ${state.meta.worldYear}년 ${SEASONS[state.meta.season] || ""}, ${fullName(heir)}이(가)${retireNote}${sect.name} 제${sect.lineage.generationCount}대 ${heir.role} 자리에 올랐다.${alignNote}`
   });
 
   return { ok: true, heirName: fullName(heir), disgruntled, log };
@@ -3176,9 +3468,10 @@ export function assignLegacyMentor(state, charId, legacyId) {
 }
 
 // =========================================================
-// 12. 플레이어 능동 외교 (합동수련 타 문파 논무 깨달음 연동)
+// 12. 플레이어 능동 외교 (중립 진영 외교 파장 방패 · 밀정 처형 시 공석 복구)
 // =========================================================
 function applyRelationRipple(state, playerSect, targetSect, delta) {
+  const alignRule = getAlignmentRule(playerSect);
   const stewardMult = delta > 0 && hasActivePosition(state, playerSect, "steward") ? 1.2 : 1.0;
   const effDelta = Math.round(delta * stewardMult);
   playerSect.relations[targetSect.id] = clamp((playerSect.relations[targetSect.id] || 0) + effDelta, -100, 100);
@@ -3191,10 +3484,13 @@ function applyRelationRipple(state, playerSect, targetSect, delta) {
 
     if (score >= 70) {
       const ripple = Math.round(effDelta * 0.35);
+      if (alignRule.neutralDipShield && ripple < 0) continue;
       playerSect.relations[otherId] = clamp((playerSect.relations[otherId] || 0) + ripple, -100, 100);
       other.relations[playerSect.id] = clamp((other.relations[playerSect.id] || 0) + ripple, -100, 100);
     } else if (score <= -70) {
       const ripple = -Math.round(effDelta * 0.35);
+      // 중립 문파는 정파·사파 어느 쪽과 교류해도 반대 진영에서 음수 외교 파장을 받지 않음
+      if (alignRule.neutralDipShield && ripple < 0) continue;
       playerSect.relations[otherId] = clamp((playerSect.relations[otherId] || 0) + ripple, -100, 100);
       other.relations[playerSect.id] = clamp((other.relations[playerSect.id] || 0) + ripple, -100, 100);
     }
@@ -3278,7 +3574,6 @@ export function requestJointTraining(state, targetSectId) {
         setBond(a, b, type, type === "lover" ? 72 : 58, reason, true);
       }
     }
-    // 합동 수련 중 타 문파 고수와의 논무 깨달음 (52% 확률)
     if (Math.random() < 0.52) {
       const seeker = myMembers
         .slice()
@@ -3483,10 +3778,11 @@ export function infiltrateSectForArt(state, charId, targetSectId) {
     ([id, info]) => info.equipped && ["경공", "암기술", "보법"].includes(state.martialArts?.[id]?.category)
   );
   const con = getConstitutionInfo(spy);
+  const sapaBonus = sect.alignment === "사파" ? 0.10 : 0;
   const chance = clamp(
-    0.26 + (spy.realm.rankIndex || 0) * 0.06 + (hasStealth ? 0.16 : 0) + (usedIntel ? 0.14 : 0) + (con?.id === "spirit_eye" ? 0.10 : 0) - (target.tier || 0) * 0.07,
+    0.26 + (spy.realm.rankIndex || 0) * 0.06 + (hasStealth ? 0.16 : 0) + (usedIntel ? 0.14 : 0) + (con?.id === "spirit_eye" ? 0.10 : 0) + sapaBonus - (target.tier || 0) * 0.07,
     0.10,
-    0.78
+    0.82
   );
 
   const year = state.meta.worldYear;
@@ -3507,10 +3803,20 @@ export function infiltrateSectForArt(state, charId, targetSectId) {
 
   sect.relations[target.id] = -100;
   target.relations[sect.id] = -100;
+  if (sect.alignment === "정파") {
+    sect.resources.reputation = Math.max(0, sect.resources.reputation - 18);
+    syncHistoryScore(state, sect);
+  }
   const executed = Math.random() < 0.35;
   if (executed) {
     spy.status = "dead";
+    spy.activity = null;
     spy.timeline.deathYear = year;
+    syncSectLeaderVacancy(state, sect.id, {
+      formerLeaderId: spy.id,
+      formerLeaderName: fullName(spy),
+      reason: "잠입 중 처형"
+    });
   } else {
     spy.stats.hp = Math.max(8, Math.round(spy.stats.maxHp * 0.2));
     spy.status = "injured";
@@ -3591,7 +3897,7 @@ export function resolveDiplomacyRequest(state, choice) {
       sectB.relations[sectA.id] = clamp((sectB.relations[sectA.id] || -70) + 38, -100, 100);
       applyRelationRipple(state, playerSect, sectA, 15);
       applyRelationRipple(state, playerSect, sectB, 15);
-      playerSect.resources.reputation += 25;
+      playerSect.resources.reputation += Math.round(25 * getAlignmentRule(playerSect).repGainMult);
       syncHistoryScore(state, playerSect);
       const log = pushLog(state, {
         type: "diplomacy_mediated",
@@ -3627,7 +3933,7 @@ export function resolveDiplomacyRequest(state, choice) {
 }
 
 // =========================================================
-// 13. 문파 내 · 타 문파 돌발 사건 (연회 논무 깨달음 포함)
+// 13. 문파 내 · 타 문파 돌발 사건 (정파 배신자 수용 평판 반영)
 // =========================================================
 export function resolveSectEvent(state, choiceKey) {
   const ev = state.world.pendingSectEvent;
@@ -3713,7 +4019,6 @@ export function resolveSectEvent(state, choiceKey) {
       applyRelationRipple(state, sect, targetSect, 18);
       syncHistoryScore(state, sect);
 
-      // 연회 자리에서 타 문파 고수와 술잔을 나누다 논무 깨달음 (40% 확률)
       let dialogueEnlightenment = null;
       const myGuest = Object.values(state.characters || {})
         .filter((c) => c.sectId === sect.id && c.status === "active" && !c.crippled)
@@ -3751,6 +4056,15 @@ export function resolveSectEvent(state, choiceKey) {
   if (ev.type === "defector_asylum" && targetSect) {
     if (choiceKey === "accept") {
       applyRelationRipple(state, sect, targetSect, -65);
+      if (sect.alignment === "정파") {
+        sect.resources.reputation = Math.max(0, sect.resources.reputation - 14);
+        for (const other of Object.values(state.sects || {})) {
+          if (!other.isPlayer && other.status === "active" && other.alignment === "정파") {
+            sect.relations[other.id] = clamp((sect.relations[other.id] || 0) - 8, -100, 100);
+            other.relations[sect.id] = clamp((other.relations[sect.id] || 0) - 8, -100, 100);
+          }
+        }
+      }
       const artId = (targetSect.ownedArtIds || []).find((id) => state.martialArts?.[id] && !sect.ownedArtIds.includes(id));
       if (artId) sect.ownedArtIds.push(artId);
       const pool = getPool(state);
@@ -3794,6 +4108,7 @@ export function resolveSectEvent(state, choiceKey) {
         enlightenmentLogs: [],
         mentorLegacyId: null
       };
+      syncHistoryScore(state, sect);
 
       const log = pushLog(state, {
         type: "defector_accepted",
@@ -3804,7 +4119,7 @@ export function resolveSectEvent(state, choiceKey) {
       return { ok: true, log };
     }
     sect.resources.silver += 95;
-    sect.resources.reputation += 7;
+    sect.resources.reputation += Math.round(7 * getAlignmentRule(sect).repGainMult);
     applyRelationRipple(state, sect, targetSect, 24);
     syncHistoryScore(state, sect);
     const log = pushLog(state, {
@@ -3820,7 +4135,7 @@ export function resolveSectEvent(state, choiceKey) {
 }
 
 // =========================================================
-// 14. 턴 종료 시 플레이어 문파 일괄 정산 (자연 사문/타문파 대화 깨달음 포함)
+// 14. 턴 종료 시 플레이어 문파 일괄 정산 (개편 경제 · 정사마 심마/충성 · 공석 감시)
 // =========================================================
 export function processPlayerSectTurn(state, discipleFocusMap = {}) {
   const sect = getPlayerSect(state);
@@ -3829,8 +4144,8 @@ export function processPlayerSectTurn(state, discipleFocusMap = {}) {
   const year = state.meta.worldYear;
   const cal = getCal(state);
   const seasonText = SEASONS[state.meta.season] || "";
-  const isWinter = state.meta.season === 4;
   const policy = sect.policy || "balanced";
+  const alignRule = getAlignmentRule(sect);
   const dialogueEnlightenments = [];
 
   if (state.meta.season === 1) {
@@ -3853,6 +4168,14 @@ export function processPlayerSectTurn(state, discipleFocusMap = {}) {
 
   const hasEnforcer = hasActivePosition(state, sect, "enforcer");
   for (const m of members) {
+    // 정사마 심마 자연 진정 (정파 2배 속도)
+    if ((m.innerDemon || 0) > 0 && m.status !== "secluded") {
+      const natDrop = Math.round(1.5 * alignRule.demonDecayMult);
+      if (natDrop > 0 && Math.random() < 0.65) {
+        m.innerDemon = Math.max(0, m.innerDemon - natDrop);
+      }
+    }
+
     const con = getConstitutionInfo(m);
     if (con && !con.awakened) {
       if (con.id === "yang_block") {
@@ -3861,7 +4184,13 @@ export function processPlayerSectTurn(state, discipleFocusMap = {}) {
         const age = getAge(state, m);
         if (age >= 25 && Math.random() < (age >= 30 ? 0.14 : 0.06)) {
           m.status = "dead";
+          m.activity = null;
           m.timeline.deathYear = year;
+          syncSectLeaderVacancy(state, sect.id, {
+            formerLeaderId: m.id,
+            formerLeaderName: fullName(m),
+            reason: "구음절맥 요절"
+          });
           pushLog(state, {
             type: "yin_block_death",
             importance: 3,
@@ -3899,7 +4228,8 @@ export function processPlayerSectTurn(state, discipleFocusMap = {}) {
       const secGain = (con?.id === "dao_embryo" ? 2.4 : 1.5) * lockBoost;
       m.realm.exp = Number(clamp((m.realm.exp || 0) + secGain, 0, 100).toFixed(2));
       if ((m.innerDemon || 0) > 0) {
-        m.innerDemon = Math.max(0, m.innerDemon - (con?.id === "dao_embryo" ? 8 : 5));
+        const drop = Math.round((con?.id === "dao_embryo" ? 8 : 5) * alignRule.demonDecayMult);
+        m.innerDemon = Math.max(0, m.innerDemon - Math.max(3, drop));
       }
     }
 
@@ -3912,7 +4242,7 @@ export function processPlayerSectTurn(state, discipleFocusMap = {}) {
       if (act.type === "seclusion") {
         const con = getConstitutionInfo(m);
         const prevDemon = m.innerDemon || 0;
-        const demonDrop = 12 + total * 4;
+        const demonDrop = Math.round((12 + total * 4) * alignRule.demonDecayMult);
         m.innerDemon = Math.max(0, prevDemon - demonDrop);
         const cleansedDemon = prevDemon >= 35 && m.innerDemon < 15;
 
@@ -3941,48 +4271,14 @@ export function processPlayerSectTurn(state, discipleFocusMap = {}) {
     }
   }
 
-  // 3) 경제 정산
-  const trainingLv = Number(sect.facilities?.trainingGround) || 0;
-  const libraryLv = Number(sect.facilities?.library) || 0;
-  const apothecaryLv = Number(sect.facilities?.apothecary) || 0;
-  const escortLv = Number(sect.facilities?.escortAgency) || 0;
-
-  let baseIncome = sect.seclusionLock
-    ? 0
-    : (sect.tier === 0 ? 0 : sect.tier * 32) +
-      escortLv * 48 +
-      Math.floor((sect.resources.reputation || 0) * (sect.tier === 0 ? 0.02 : 0.08));
-  if (policy === "mercantile") baseIncome = Math.round(baseIncome * 1.28);
-  if ((sect.courtFavor || 0) <= -30) baseIncome = Math.round(baseIncome * 0.88);
-
-  let vassalTributeIn = 0;
-  for (const vid of sect.vassalIds || []) {
-    const vSect = state.sects?.[vid];
-    if (vSect && vSect.status === "active") vassalTributeIn += 22 + (vSect.tier || 0) * 16;
-  }
-  baseIncome += vassalTributeIn;
-
-  let suzerainTributeOut = 0;
-  if (sect.suzerainId && state.sects?.[sect.suzerainId]?.status === "active") {
-    suzerainTributeOut = Math.max(12, Math.round(baseIncome * 0.15));
-    state.sects[sect.suzerainId].resources.silver += suzerainTributeOut;
+  // 3) 개편 경제 정산 (표국 대폭 상향 · 유지비 합리화)
+  const econ = getSectEconomyBreakdown(state, sect);
+  if (econ.suzerainTributeOut > 0 && sect.suzerainId && state.sects?.[sect.suzerainId]?.status === "active") {
+    state.sects[sect.suzerainId].resources.silver += econ.suzerainTributeOut;
   }
 
-  let memberUpkeep = 0;
-  for (const m of aliveNow) {
-    const con = getConstitutionInfo(m);
-    const base = m.status === "retired" ? 7 : m.recruitType === "guest" ? 28 : 14;
-    const winterExtra = isWinter && !(con?.id === "yang_block" && con.awakened) ? 1.35 : 1.0;
-    memberUpkeep += Math.round(base * winterExtra);
-  }
-  const facilityUpkeep = Math.round((trainingLv + libraryLv + apothecaryLv + escortLv) * 9 * (isWinter ? 1.25 : 1.0));
-  let upkeep = memberUpkeep + facilityUpkeep + suzerainTributeOut;
-  if (policy === "secluded") upkeep = Math.round(upkeep * 0.80);
-  if (sect.seclusionLock) upkeep = Math.round(upkeep * 0.55);
-
-  const netSilver = baseIncome - upkeep;
-  const wentDeficit = (sect.resources.silver || 0) + netSilver < 0;
-  sect.resources.silver = Math.max(0, (sect.resources.silver || 0) + netSilver);
+  const wentDeficit = (sect.resources.silver || 0) + econ.netSilver < 0;
+  sect.resources.silver = Math.max(0, (sect.resources.silver || 0) + econ.netSilver);
 
   if (policy === "mercantile" && state.meta.season === 1) {
     for (const other of Object.values(state.sects || {})) {
@@ -3993,6 +4289,7 @@ export function processPlayerSectTurn(state, discipleFocusMap = {}) {
     }
   }
 
+  const apothecaryLv = Number(sect.facilities?.apothecary) || 0;
   let herbsGained = 0;
   if (apothecaryLv >= 2 && Math.random() < apothecaryLv * 0.16) {
     herbsGained = 1;
@@ -4017,15 +4314,16 @@ export function processPlayerSectTurn(state, discipleFocusMap = {}) {
   const naturalEnl = processNaturalBondsAndEvents(state, sect, aliveNow);
   if (naturalEnl) dialogueEnlightenments.push(naturalEnl);
 
-  // 6) 충성도 및 이탈 · 배신 분파
+  // 6) 정사마 충성도 및 이탈 · 배신 분파
   processLoyaltyAndBetrayal(state, sect, aliveNow, wentDeficit);
 
-  // 7) 다음 분기 의뢰 갱신 & 역사 점수 최종 동기화
+  // 7) 공석 장문인 최종 안전 점검 · 다음 분기 의뢰 갱신 · 역사 점수 동기화
+  syncSectLeaderVacancy(state, sect.id);
   refreshCommissions(state);
   syncHistoryScore(state, sect);
 
   return {
-    economy: { baseIncome, upkeep, netSilver, herbsGained, wentDeficit, isWinter, isLocked: Boolean(sect.seclusionLock) },
+    economy: { ...econ, herbsGained, wentDeficit },
     trainingResults,
     awakenedArts,
     dialogueEnlightenments,
@@ -4086,11 +4384,12 @@ function resolveRoamingReturn(state, sect, char, totalTurns) {
   const seasonText = SEASONS[state.meta.season] || "";
   const name = fullName(char);
   const con = getConstitutionInfo(char);
+  const alignRule = getAlignmentRule(sect);
 
   char.realm.exp = Number(clamp((char.realm.exp || 0) + totalTurns * 1.3, 0, 100).toFixed(2));
   char.feats = char.feats || { duelsWon: 0, commissionsDone: 0, nemesisKilled: 0 };
   char.feats.duelsWon += 1;
-  sect.resources.intel = (sect.resources.intel || 0) + 1;
+  sect.resources.intel = (sect.resources.intel || 0) + (alignRule.extraIntelOnAction ? 2 : 1);
 
   const roll = Math.random();
   let outcomeText = "강호 각지의 무인들과 검을 섞으며 견문을 넓히고 귀환했다.";
@@ -4165,7 +4464,6 @@ function processNaturalBondsAndEvents(state, sect, aliveMembers) {
   const hasEnforcer = hasActivePosition(state, sect, "enforcer");
   let naturalEnlightenment = null;
 
-  // 1) 사문 내 자연 인연 형성
   if (active.length >= 2 && Math.random() < 0.14) {
     const a = pick(active);
     const b = pick(active.filter((x) => x.id !== a.id));
@@ -4185,14 +4483,12 @@ function processNaturalBondsAndEvents(state, sect, aliveMembers) {
     }
   }
 
-  // 2) 분기 자연 문답·논무 깨달음 (병목 중이거나 경험치 75%+ 제자 우선 · 사부/사숙/사형제/타문파 지기)
   if (active.length >= 2 && Math.random() < 0.19) {
     const seekers = active
       .filter((m) => (m.realm?.bottleneckTurns || 0) > 0 || (m.realm?.exp || 0) >= 70 || Math.random() < 0.35)
       .sort((a, b) => Number((b.realm?.bottleneckTurns || 0) > 0) - Number((a.realm?.bottleneckTurns || 0) > 0) || (b.realm?.exp || 0) - (a.realm?.exp || 0));
     const seeker = seekers[0] || pick(active);
 
-    // 타 문파 지기/도려와 서신·재회 또는 사문 내 사부·사숙·사형제 선택
     const crossFriends = !sect.seclusionLock
       ? Object.entries(seeker.bonds || {})
           .filter(([, b]) => b.type === "sworn" || b.type === "lover" || b.type === "respect")
@@ -4292,7 +4588,7 @@ function processNaturalBondsAndEvents(state, sect, aliveMembers) {
       targetSectId: target.id,
       options: [
         { key: "extradite", label: "포박해 원 문파로 인도 (은자+95 · 우호+24 · 명성+7)" },
-        { key: "accept", label: "수용해 객경·비급 확보 (원 문파와 즉각 불화 -65)" }
+        { key: "accept", label: `수용해 객경·비급 확보 (원 문파와 불화 -65${sect.alignment === "정파" ? " · 정파 명성↓" : ""})` }
       ]
     };
   }
@@ -4305,6 +4601,9 @@ function processLoyaltyAndBetrayal(state, sect, members, wentDeficit) {
   const cal = getCal(state);
   const seasonText = SEASONS[state.meta.season] || "";
   const hasEnforcer = hasActivePosition(state, sect, "enforcer");
+  const alignRule = getAlignmentRule(sect);
+  const leader = sect.leaderId ? state.characters?.[sect.leaderId] : null;
+  const leaderPower = leader ? calculateCombatPower(state, leader).total : 0;
 
   for (const m of members) {
     if (m.id === sect.leaderId || m.status === "retired" || m.status === "dead") continue;
@@ -4314,15 +4613,23 @@ function processLoyaltyAndBetrayal(state, sect, members, wentDeficit) {
     );
 
     if (wentDeficit) {
-      const drop = m.recruitType === "guest" ? 9 : 4;
-      m.loyalty = clamp((m.loyalty ?? 60) - (hasRespectShield ? Math.ceil(drop * 0.5) : drop), 0, 100);
+      const baseDrop = m.recruitType === "guest" ? 9 : 4;
+      const alignDrop = sect.alignment === "사파" ? Math.round(baseDrop * 1.4) : baseDrop;
+      m.loyalty = clamp((m.loyalty ?? 60) - (hasRespectShield ? Math.ceil(alignDrop * 0.5) : alignDrop), 0, 100);
     }
+
+    // 사파·마교에서 수장이 자기보다 약하면 은근한 하극상 기류
+    if ((sect.alignment === "사파" || sect.alignment === "마교") && leader && calculateCombatPower(state, m).total > leaderPower * 1.15 && m.ambition >= 65) {
+      m.loyalty = clamp((m.loyalty ?? 60) - 2, 0, 100);
+    }
+
     if (m.status === "injured") m.loyalty = clamp((m.loyalty ?? 60) - 3, 0, 100);
     if (!wentDeficit && m.recruitType !== "guest" && sect.policy !== "strict") {
       m.loyalty = clamp((m.loyalty ?? 70) + 1, 0, 100);
     }
 
-    const desertChance = hasEnforcer ? 0.11 : 0.24;
+    const baseDesertChance = hasEnforcer ? 0.11 : 0.24;
+    const desertChance = clamp(baseDesertChance * alignRule.betrayalRiskMult, 0.05, 0.45);
     if ((m.loyalty ?? 70) < 30 && Math.random() < desertChance) {
       const name = fullName(m);
       const stolenArtId =
