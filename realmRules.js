@@ -11,10 +11,92 @@ export const REALM_NAMES = [
   "자연경"
 ];
 
-// 경지별 기본 돌파 성공률 (이후 combat.js / worldSim.js에서 오성·시설·영약·감쇠 적용)
+export const TIER_NAMES = ["초막", "지방문관", "일대명문", "대문파", "천하명문"];
+
+// 경지별 질적 무학 경계 (전투 서사 · 상세 UI · 반로환동 연동)
+export const REALM_QUALITATIVE_STAGES = [
+  { rankIndex: 0, label: "외공 단련 · 단전 축기", combatDesc: "근골과 기본 초식을 익혀 단전에 갓 내공을 모으는 단계" },
+  { rankIndex: 1, label: "진기(眞氣) 운용", combatDesc: "내공을 경맥으로 돌려 병기와 권각에 진기를 실어 날리는 단계" },
+  { rankIndex: 2, label: "검기·도기(氣) 발현", combatDesc: "병기 끝으로 수 치의 기운을 뿜어내며 초식이 본격적인 위력을 내는 단계" },
+  { rankIndex: 3, label: "호신강기 · 초식 원숙", combatDesc: "전신을 감싸는 호신강기를 펼치고 기운으로 사물을 베어내는 일대 고수" },
+  { rankIndex: 4, label: "검강(罡) · 기세 압도", combatDesc: "응축된 강기를 자유자재로 쏘아 보내며 기세만으로 하수를 제압하는 단계" },
+  { rankIndex: 5, label: "환골탈태 · 반로환동(返老還童)", combatDesc: "돌파 시 쌓였던 노쇠와 묵은 내상을 씻어내고 전성기 육체를 되찾는 대고수" },
+  { rankIndex: 6, label: "이기어검 · 심검(心劍)", combatDesc: "초식의 틀을 벗어나 의념과 검기만으로 허공을 가르는 천하 절세 고수" },
+  { rankIndex: 7, label: "천인합일 · 자연경", combatDesc: "천지의 기운과 호흡을 일치시켜 700년 강호사에 전설로 남는 대종사" }
+];
+
+export function getRealmQualitativeStage(rankIndex) {
+  const idx = Math.min(REALM_QUALITATIVE_STAGES.length - 1, Math.max(0, Number(rankIndex) || 0));
+  return REALM_QUALITATIVE_STAGES[idx];
+}
+
+// 문파 위상 승급 심사 기준 (재설계된 명성 · 역사 점수 공식에 동기화)
+export const SECT_TIER_REQUIREMENTS = {
+  1: { score: 170, rep: 40,  members: 4, longevity: 5,  fastLongevity: 0,  reqRank: 2 },
+  2: { score: 310, rep: 140, members: 5, longevity: 22, fastLongevity: 8,  reqRank: 2 },
+  3: { score: 520, rep: 320, members: 6, longevity: 42, fastLongevity: 15, reqRank: 4, reqEvolvedArt: true },
+  4: { score: 820, rep: 620, members: 7, longevity: 65, fastLongevity: 24, reqRank: 5, reqMajorFeat: true }
+};
+
+// 문파 4대 핵심 보직 (일대명문 Tier 2 이상 해금)
+export const SECT_POSITIONS = {
+  enforcer: {
+    key: "enforcer",
+    title: "집법장로",
+    desc: "문파 내 하극상·이탈 위험을 억제하고, 문도들의 심마 누적을 완화합니다."
+  },
+  instructor: {
+    key: "instructor",
+    title: "전공장로",
+    desc: "모든 활동 제자의 분기 수련 경험치와 무공 숙련도 상승을 +12% 끌어올립니다."
+  },
+  librarian: {
+    key: "librarian",
+    title: "장경각주",
+    desc: "무공 창안·개량·잔결 복원 성공률을 +10% 높이고 연구 비용을 15% 절감합니다."
+  },
+  steward: {
+    key: "steward",
+    title: "외무당주",
+    desc: "강호 의뢰 은자 보수 +15%, 객경 초빙·외교 우호 보정 및 정보 수집을 강화합니다."
+  }
+};
+
+// 금기 무공(마공 · 사공) 3계열
+export const FORBIDDEN_ART_TYPES = {
+  absorb: {
+    key: "absorb",
+    name: "흡공(吸功)",
+    desc: "타인의 진기를 끌어와 수련 속도를 극대화하지만, 이질적인 기운이 충돌해 심마가 빠르게 쌓입니다.",
+    speedMult: 2.25,
+    powerBonus: 0.18,
+    demonPerTrain: 4,
+    demonPerFight: 7
+  },
+  blood: {
+    key: "blood",
+    name: "혈공(血功)",
+    desc: "자신의 혈기와 수명을 태워 압도적인 살상력을 뽑아내는 금기 무공입니다.",
+    speedMult: 2.05,
+    powerBonus: 0.26,
+    demonPerTrain: 3,
+    demonPerFight: 8
+  },
+  soul: {
+    key: "soul",
+    name: "혼공(魂功)",
+    desc: "상대의 정신을 뒤흔들고 영혼을 잠식하는 마공. 수련자의 심성을 갉아먹습니다.",
+    speedMult: 2.15,
+    powerBonus: 0.22,
+    demonPerTrain: 4,
+    demonPerFight: 6
+  }
+};
+
+// 경지별 기본 돌파 성공률
 const BASE_BREAKTHROUGH_RATES = [0.68, 0.44, 0.28, 0.16, 0.10, 0.055, 0.025, 0.012];
 
-// 천하 생존 고수 포화 기준 (초과 시 희소성 감쇠)
+// 천하 생존 고수 포화 기준
 const GLOBAL_SCARCITY_SOFT_CAP = [999, 999, 38, 18, 9, 4, 2, 1];
 
 // 문파 위상(tier 0~4)별 기본 지원 경지 (초과 시 9:1 감쇠)
@@ -29,7 +111,7 @@ export const TALENT_GRADES = {
     name: "범재",
     weight: 45,
     speedMult: 0.75,
-    naturalMaxRank: 1, // 이류
+    naturalMaxRank: 1,
     badgeClass: "",
     desc: "평범한 자질. 특별한 기연이나 영약 없이는 이류가 한계입니다."
   },
@@ -38,7 +120,7 @@ export const TALENT_GRADES = {
     name: "평재",
     weight: 32,
     speedMult: 1.0,
-    naturalMaxRank: 2, // 일류
+    naturalMaxRank: 2,
     badgeClass: "",
     desc: "무난한 자질. 평생 정진하면 일류 경지에 닿을 수 있습니다."
   },
@@ -47,7 +129,7 @@ export const TALENT_GRADES = {
     name: "준재",
     weight: 15,
     speedMult: 1.3,
-    naturalMaxRank: 3, // 절정
+    naturalMaxRank: 3,
     badgeClass: "badge-jade",
     desc: "문파의 기둥감. 절정 고수로 성장할 잠재력을 지녔습니다."
   },
@@ -56,7 +138,7 @@ export const TALENT_GRADES = {
     name: "기재",
     weight: 6.0,
     speedMult: 1.7,
-    naturalMaxRank: 4, // 초절정
+    naturalMaxRank: 4,
     badgeClass: "badge-info",
     desc: "한 세대를 이끌 기재. 초절정까지 막힘없이 바라볼 수 있습니다."
   },
@@ -65,7 +147,7 @@ export const TALENT_GRADES = {
     name: "천재",
     weight: 1.8,
     speedMult: 2.2,
-    naturalMaxRank: 5, // 화경
+    naturalMaxRank: 5,
     badgeClass: "badge-accent",
     desc: "수십 년에 한 번 나올 천재. 화경의 문턱과 시대 파격 돌파에 도전할 수 있습니다."
   },
@@ -74,7 +156,7 @@ export const TALENT_GRADES = {
     name: "만고천재",
     weight: 0.2,
     speedMult: 2.8,
-    naturalMaxRank: 7, // 현경 ~ 자연경
+    naturalMaxRank: 7,
     badgeClass: "badge-genius",
     desc: "백년에 한 번 난 불세출의 천재. 문파 위상 쾌속 승급과 극경 돌파의 자격을 지닙니다."
   }
@@ -93,7 +175,7 @@ export function rollTalentGrade(options = {}) {
   const sectTier = Number(options.sectTier) || 0;
   const minGradeIdx = Math.max(0, Number(options.minGradeIdx) || 0);
   const allowCentury = Boolean(options.allowCentury);
-  const bonusShift = Number(options.bonusShift) || 0; // 혈통·명성 보정
+  const bonusShift = Number(options.bonusShift) || 0;
 
   const pool = TALENT_GRADE_ORDER
     .slice(minGradeIdx, allowCentury ? 6 : 5)
@@ -139,7 +221,6 @@ export function getTalentInfo(char) {
 // 2. 특수 체질 12종 (절맥 역전 3 · 무학신병 3 · 내공도감 3 · 이단특수 3)
 // =========================================================
 export const CONSTITUTIONS = {
-  // A. 절맥 · 역전형 (초반 패널티, 타통 각성 시 최상급)
   yin_block: {
     id: "yin_block",
     group: "sealed",
@@ -179,8 +260,6 @@ export const CONSTITUTIONS = {
     desc: "선천 독기가 몸에 서려 수명이 짧고 동문과 어울리기 어렵습니다. (영약·고수 내공으로 독맥 정화 시 만독성체 각성)",
     awakenedDesc: "만독성체 각성. 모든 독 면역, 독공 위력 +30%, 천부 한계 +1, 의뢰·비경 생존력 대폭 상승."
   },
-
-  // B. 선천 무학 · 신병형
   martial_body: {
     id: "martial_body",
     group: "martial",
@@ -214,8 +293,6 @@ export const CONSTITUTIONS = {
     speedMultAwakened: 1.10,
     desc: "강철 같은 근골. 호신외공·권각 위력 +18%, 의뢰·전투 부상 확률 -35%, 노쇠 시작 지연."
   },
-
-  // C. 내공 · 도감형
   dao_embryo: {
     id: "dao_embryo",
     group: "dao",
@@ -249,8 +326,6 @@ export const CONSTITUTIONS = {
     speedMultAwakened: 1.20,
     desc: "음·양 속성 무공을 상충 없이 병행 장착 가능. 합동 수련·도려 혼인 시 상대방 수련 효율도 동반 상승."
   },
-
-  // D. 이단 · 특수형
   poison_immune: {
     id: "poison_immune",
     group: "special",
@@ -271,7 +346,7 @@ export const CONSTITUTIONS = {
     weight: 8,
     limitBonus: 1,
     speedMultAwakened: 1.25,
-    desc: "실전·전면전·원수 교전 시 무력 +20%. 단, 심성이 불안정해 광증(내상) 위험과 문파 내 불화가 잦음."
+    desc: "실전·전면전·원수 교전 시 무력 +20%. 단, 심성이 불안정해 심마·광증 위험과 문파 내 불화가 잦음."
   },
   spirit_eye: {
     id: "spirit_eye",
@@ -289,7 +364,7 @@ export const CONSTITUTIONS = {
 const WEAPON_HEART_CHOICES = ["검법", "도법", "창법"];
 
 export function rollConstitution(options = {}) {
-  const chance = options.chance ?? 0.048; // 전체 약 4.8% 극저확률
+  const chance = options.chance ?? 0.048;
   if (Math.random() > chance) return null;
 
   const list = Object.values(CONSTITUTIONS);
@@ -344,31 +419,11 @@ export function getConstitutionInfo(char) {
 // 3. 무공 5대 대분류 · 17개 계열 · 묘리(7) · 속성(5)
 // =========================================================
 export const MARTIAL_ART_GROUPS = [
-  {
-    group: "병기 외공",
-    slotRole: "attack",
-    categories: ["검법", "도법", "창법", "봉·곤법", "기문병기"]
-  },
-  {
-    group: "권각 외공",
-    slotRole: "attack",
-    categories: ["권법", "장법", "지·조법", "각·퇴법"]
-  },
-  {
-    group: "내공 · 호신",
-    slotRole: "inner",
-    categories: ["내가심법", "속성기공", "호신외공"]
-  },
-  {
-    group: "신법 · 경공",
-    slotRole: "movement",
-    categories: ["보법", "경공"]
-  },
-  {
-    group: "기문 · 이술",
-    slotRole: "trick",
-    categories: ["암기술", "독공", "음공·진법"]
-  }
+  { group: "병기 외공", slotRole: "attack", categories: ["검법", "도법", "창법", "봉·곤법", "기문병기"] },
+  { group: "권각 외공", slotRole: "attack", categories: ["권법", "장법", "지·조법", "각·퇴법"] },
+  { group: "내공 · 호신", slotRole: "inner", categories: ["내가심법", "속성기공", "호신외공"] },
+  { group: "신법 · 경공", slotRole: "movement", categories: ["보법", "경공"] },
+  { group: "기문 · 이술", slotRole: "trick", categories: ["암기술", "독공", "음공·진법"] }
 ];
 
 export const MARTIAL_ART_CATEGORIES = MARTIAL_ART_GROUPS.flatMap((g) => g.categories);
@@ -401,7 +456,6 @@ export const STYLE_LABELS = {
   환: "환(幻·교란기습)"
 };
 
-// 묘리 상성 (앞의 묘리가 뒤의 묘리에 유리)
 export const STYLE_COUNTERS = {
   강: ["유", "환"],
   유: ["쾌", "패"],
@@ -453,7 +507,105 @@ export function getCategoryPreset(category) {
 }
 
 // =========================================================
-// 4. 연도별 경지 상한 · 개인 천부 한계 · 문파 위상 9:1 · 파경 규칙
+// 4. 새 역사 점수 공식 및 투명한 항목별 산출 내역 계산기
+// =========================================================
+export function calculateSectHistoryBreakdown(state, sect) {
+  if (!sect) {
+    return { total: 0, items: [], topRank: 0, secondRank: 0, hasEvolvedArt: false, hasActiveGenius: false, longevity: 0 };
+  }
+
+  const year = Math.max(1, Number(state?.meta?.worldYear) || 1);
+  const endYear = sect.status === "extinct" && sect.extinctYear ? sect.extinctYear : year;
+  const longevity = Math.max(0, endYear - (sect.foundedYear || 1));
+
+  const living = Object.values(state.characters || {}).filter(
+    (c) => c.sectId === sect.id && c.status !== "dead"
+  );
+  const sortedRanks = living.map((m) => m.realm?.rankIndex ?? 0).sort((a, b) => b - a);
+  const topRank = sortedRanks[0] ?? 0;
+  const secondRank = sortedRanks[1] ?? 0;
+  const hasActiveGenius = living.some((m) => isCenturyGeniusChar(m));
+  const isSupreme = Boolean(state.world?.supremeSect?.active && state.world.supremeSect.sectId === sect.id);
+
+  // 1) 존속 연수 (최대 200점 · 100년 존속 시 만점)
+  const longevityScore = Math.min(200, Math.floor(longevity * 2));
+
+  // 2) 세대 계승 (1대당 20점 · 최대 120점)
+  const genCount = Math.max(1, Number(sect.lineage?.generationCount) || 1);
+  const generationScore = Math.min(120, genCount * 20);
+
+  // 3) 당대 고수층 (최고 경지 × 48 + 2인자 경지 × 22)
+  const masterScore = topRank * 48 + secondRank * 22;
+
+  // 4) 자파 창안 · 진화 절학 (남의 비급 수집·도굴은 0점! 오직 자파 기원 최대 4종만 인정)
+  const ownCreatedArts = (sect.ownedArtIds || [])
+    .map((id) => state.martialArts?.[id])
+    .filter((a) => a && a.integrity !== "lost" && a.originSectId === sect.id);
+
+  const artPointsList = ownCreatedArts
+    .map((a) => 10 + (a.rankIndex || 0) * 10 + Math.max(0, (a.evolution?.generation || 1) - 1) * 8)
+    .sort((a, b) => b - a)
+    .slice(0, 4);
+  const originalArtScore = artPointsList.reduce((sum, v) => sum + v, 0);
+  const hasEvolvedArt = ownCreatedArts.some((a) => (a.evolution?.generation || 1) >= 2 && a.integrity === "intact");
+
+  // 5) 선대 유산 및 문파 신물
+  const legacyCount = Object.values(state.legacies || {}).filter((l) => l.sectId === sect.id).length;
+  const relicCount = (sect.relicIds || []).filter((id) => state.relics?.[id]?.ownerSectId === sect.id).length;
+  const heritageScore = Math.min(100, legacyCount * 16) + relicCount * 35;
+
+  // 6) 천하 공적 (비무대회 우승 · 위기 해결 · 자연경 등)
+  const majorFeats = Number(sect.milestones?.majorFeats) || 0;
+  const featScore = majorFeats * 85;
+
+  // 7) 당대 명성 반영 (기존 0.55 무제한 -> 0.20, 상한 180점으로 벼락출세 차단)
+  const rep = Math.max(0, Number(sect.resources?.reputation) || 0);
+  const repScore = Math.min(180, Math.floor(rep * 0.20));
+
+  // 8) 만고천재 · 천하제일문파 위광
+  const specialScore = (hasActiveGenius ? 90 : 0) + (isSupreme ? 180 : 0);
+
+  const total =
+    longevityScore +
+    generationScore +
+    masterScore +
+    originalArtScore +
+    heritageScore +
+    featScore +
+    repScore +
+    specialScore;
+
+  const items = [
+    { key: "longevity", label: "존속 세월", value: longevityScore, detail: `${longevity}년 (최대 200)` },
+    { key: "generation", label: "세대 계승", value: generationScore, detail: `제${genCount}대 (최대 120)` },
+    { key: "master", label: "당대 고수", value: masterScore, detail: `${REALM_NAMES[topRank]} · ${REALM_NAMES[secondRank]}` },
+    { key: "art", label: "자파 절학", value: originalArtScore, detail: `자파 창안 ${Math.min(4, ownCreatedArts.length)}/4종` },
+    { key: "heritage", label: "유산·신물", value: heritageScore, detail: `유산 ${legacyCount} · 신물 ${relicCount}` },
+    { key: "feat", label: "천하 공적", value: featScore, detail: `${majorFeats}회` },
+    { key: "rep", label: "명성 반영", value: repScore, detail: `명성 ${Math.round(rep)}×0.2 (최대 180)` }
+  ];
+  if (specialScore > 0) {
+    items.push({
+      key: "special",
+      label: "천재·종주 위광",
+      value: specialScore,
+      detail: [hasActiveGenius ? "만고천재" : "", isSupreme ? "천하제일문파" : ""].filter(Boolean).join("+")
+    });
+  }
+
+  return {
+    total,
+    items,
+    topRank,
+    secondRank,
+    hasEvolvedArt,
+    hasActiveGenius,
+    longevity
+  };
+}
+
+// =========================================================
+// 5. 연도별 경지 상한 · 개인 한계 · 심마 · 문파 위상 9:1 · 파경 규칙
 // =========================================================
 export function getYearRealmCap(year) {
   const y = Math.max(1, Number(year) || 1);
@@ -469,23 +621,11 @@ export function getYearRealmCapInfo(year) {
   let nextUnlockYear = null;
   let nextRealmName = null;
 
-  if (y <= 100) {
-    nextUnlockYear = 101;
-    nextRealmName = "절정·초절정";
-  } else if (y <= 300) {
-    nextUnlockYear = 301;
-    nextRealmName = "화경·현경";
-  } else if (y <= 500) {
-    nextUnlockYear = 501;
-    nextRealmName = "자연경";
-  }
+  if (y <= 100) { nextUnlockYear = 101; nextRealmName = "절정·초절정"; }
+  else if (y <= 300) { nextUnlockYear = 301; nextRealmName = "화경·현경"; }
+  else if (y <= 500) { nextUnlockYear = 501; nextRealmName = "자연경"; }
 
-  return {
-    capIndex,
-    capName: REALM_NAMES[capIndex] || "일류",
-    nextUnlockYear,
-    nextRealmName
-  };
+  return { capIndex, capName: REALM_NAMES[capIndex] || "일류", nextUnlockYear, nextRealmName };
 }
 
 export function getSectRealmCeiling(sect) {
@@ -505,25 +645,15 @@ export function getPersonalRealmCeiling(char) {
 export function getNaturalRealmGateStatus(state) {
   const year = Math.max(1, Number(state?.meta?.worldYear) || 1);
   if (year < 501) {
-    return {
-      open: false,
-      nextOpenYear: 501,
-      reason: `자연경은 501년 이후부터 관문이 열립니다 (${501 - year}년 남음).`
-    };
+    return { open: false, nextOpenYear: 501, reason: `자연경은 501년 이후부터 관문이 열립니다 (${501 - year}년 남음).` };
   }
-
   const lastYear = state?.world?.lastNaturalRealmYear;
   if (typeof lastYear === "number" && Number.isFinite(lastYear)) {
     const nextOpenYear = lastYear + 700;
     if (year < nextOpenYear) {
-      return {
-        open: false,
-        nextOpenYear,
-        reason: `700년 주기 봉인 중 (${nextOpenYear}년 재개방 예정).`
-      };
+      return { open: false, nextOpenYear, reason: `700년 주기 봉인 중 (${nextOpenYear}년 재개방 예정).` };
     }
   }
-
   return { open: true, nextOpenYear: year, reason: null };
 }
 
@@ -536,27 +666,33 @@ export function evaluateRealmBreakthroughRules(state, char, targetRank, options 
   const talent = getTalentInfo(char);
   const con = getConstitutionInfo(char);
   const fortune = Number(char?.fortune) || 50;
+  const innerDemon = Math.max(0, Number(char?.innerDemon) || 0);
 
   const useElixir = Boolean(options.useElixir);
   const seclusionBonus = Number(char?.realm?.seclusionBonus) || 0;
   const hasLegacy = Boolean(char?.mentorLegacyId) || (sect ? Object.values(state.legacies || {}).some((l) => l.sectId === sect.id) : false);
 
-  // 1) 자연경(7)은 501년 이후 + 700년 주기 엄격 유지
+  // 0) 심마(心魔) 검증: 심마 40 이상이면 절정(3) 이상 경지 돌파 차단
+  if (innerDemon >= 40 && targetRank >= 3) {
+    return {
+      allowed: false,
+      reason: `심마(${innerDemon}/100)가 마음을 어지럽혀 ${REALM_NAMES[targetRank]} 돌파가 막혔습니다. 폐관수련으로 심마를 정화하거나 원수를 갚아 집념을 해소하세요.`,
+      personalCeiling,
+      sectCeiling
+    };
+  }
+
+  // 1) 자연경(7) 501년+ 및 700년 주기
   let naturalCycleMult = 1;
   if (targetRank === 7) {
     const gate = getNaturalRealmGateStatus(state);
     if (!gate.open) {
-      return {
-        allowed: false,
-        reason: gate.reason,
-        personalCeiling,
-        sectCeiling
-      };
+      return { allowed: false, reason: gate.reason, personalCeiling, sectCeiling };
     }
     naturalCycleMult = isCenturyGeniusChar(char) ? 0.65 : 0.28;
   }
 
-  // 2) 시대(연도) 상한 검증 — 조건 충족 시 +1단계 파격 돌파(역천) 허용
+  // 2) 시대(연도) 상한 검증 — 천재/각성체질 + 촉매 시 +1단계 역천 파격 돌파 허용
   let eraBreakthrough = false;
   let eraMult = 1;
   if (targetRank > yearCap) {
@@ -579,7 +715,7 @@ export function evaluateRealmBreakthroughRules(state, char, targetRank, options 
     eraMult = 0.22 + (fortune / 100) * 0.14;
   }
 
-  // 3) 개인 천부 한계 검증 — 영약 · 폐관/유산 · 천운 돈오로 파경(한계 돌파) 허용
+  // 3) 개인 천부 한계 검증 — 영약 · 폐관/유산 · 천운 돈오로 파경 허용
   let personalLimitBreak = false;
   let personalMult = 1;
   if (targetRank > personalCeiling) {
@@ -601,7 +737,6 @@ export function evaluateRealmBreakthroughRules(state, char, targetRank, options 
     }
 
     personalLimitBreak = true;
-    // 운(fortune)과 선천도태·영약이 파경 확률 결정
     const fortuneFactor = 0.14 + (fortune / 100) * 0.26;
     const daoBoost = isDaoEmbryo ? 0.14 : 0;
     const elixirBoost = useElixir ? 0.22 : 0;
@@ -643,16 +778,16 @@ export function evaluateRealmBreakthroughRules(state, char, targetRank, options 
 }
 
 // =========================================================
-// 5. 무공 창안 · 개량(진화) 등급 상한 규칙 (고등급 남발 방지)
+// 6. 무공 창안 · 개량(진화) 등급 상한 규칙
 // =========================================================
 export function getLibraryArtRankCap(libraryLv) {
   const lv = Math.max(0, Number(libraryLv) || 0);
-  if (lv <= 0) return 0; // 삼류
-  if (lv === 1) return 1; // 이류
-  if (lv === 2) return 2; // 일류
-  if (lv === 3) return 3; // 절정
-  if (lv === 4) return 4; // 초절정
-  return 6; // Lv.5 화경~현경 (자연경은 대종사 전용)
+  if (lv <= 0) return 0;
+  if (lv === 1) return 1;
+  if (lv === 2) return 2;
+  if (lv === 3) return 3;
+  if (lv === 4) return 4;
+  return 6;
 }
 
 export function getArtCreationTargetRank(state, creator, libraryLv) {
@@ -660,11 +795,9 @@ export function getArtCreationTargetRank(state, creator, libraryLv) {
   const yearCap = getYearRealmCap(state?.meta?.worldYear || 1);
   const libCap = getLibraryArtRankCap(libraryLv);
 
-  // 백지 창안 기본 등급은 창안자 경지 - 1단계 (고등급 남발 차단)
   const baseRank = Math.max(0, creatorRank - 1);
   const cappedBase = Math.min(baseRank, libCap, yearCap);
 
-  // 대성공 시 동급 창안 가능 여부 (오성 82+ & 장경각 Lv.3+ & 천재/선천도태)
   const talent = getTalentInfo(creator);
   const con = getConstitutionInfo(creator);
   const canGreatSuccessSameRank =
@@ -720,7 +853,7 @@ export function evaluateArtEvolutionUpgrade(state, parentArt, creator, libraryLv
 }
 
 // =========================================================
-// 6. 자연경 대종사 탄생 및 천하제일문파 추대 · 여광 만료
+// 7. 자연경 대종사 탄생 및 천하제일문파 추대 · 여광 만료
 // =========================================================
 export function acclaimSupremeSectOnNaturalRealm(state, char, events = []) {
   const year = state.meta.worldYear;
@@ -760,13 +893,13 @@ export function acclaimSupremeSectOnNaturalRealm(state, char, events = []) {
 
   if (sect && sect.status === "active") {
     sect.tier = 4;
-    sect.resources.reputation += 450;
-    sect.historyScore += 320;
+    sect.resources.reputation += 320;
     if (sect.milestones) {
       sect.milestones.peakRankAchieved = 7;
       sect.milestones.peakAchievedYear = year;
       sect.milestones.majorFeats = (sect.milestones.majorFeats || 0) + 2;
     }
+    sect.historyScore = calculateSectHistoryBreakdown(state, sect).total;
 
     state.world.supremeSect = {
       active: true,
