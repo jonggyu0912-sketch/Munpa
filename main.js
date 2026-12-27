@@ -19,6 +19,7 @@ import {
   getNaturalRealmGateStatus,
   getTalentInfo,
   getConstitutionInfo,
+  scoreConstitutionSectFit,
   calculateSectHistoryBreakdown
 } from "./realmRules.js";
 import {
@@ -56,6 +57,8 @@ import {
   assignSectPosition,
   transmitQiOnDeathbed,
   punishDisciple,
+  getDialoguePartners,
+  holdMartialDialogue,
   getMasterMentorshipBonus,
   awakenConstitution,
   treatDisciple,
@@ -146,15 +149,15 @@ const INTEGRITY_LABELS = { intact: "완본", fragmented: "잔결", draft: "초�
 const GEAR_TYPE_LABELS = { weapon: "신병", armor: "보갑", accessory: "영물" };
 
 const LOADING_TIPS = [
-  "역사 점수는 존속 세월·세대 계승·당대 고수·자파 창안 절학·유산/신물·천하 공적·명성 반영(최대 180)으로 투명하게 산출됩니다.",
+  "인물 상세 모달에서 [문답 · 논무 청하기]로 사부·사숙·사형제·타 문파 지기와 대화해 병목을 줄이고 깨달음을 얻을 수 있습니다.",
+  "동급 이상 상대와의 접전이나 상성 불리 극복, 패배 후 복기 중에도 실전 깨달음이 터져 무공 숙련과 돌파 보정을 얻습니다.",
+  "타 문파들도 3슬롯 내외합일·시설 증축·자체 폐관·체질 맞춤 스카우트로 강하게 성장하니 장경각과 연무장을 꾸준히 키우세요.",
+  "문파의 주력 무공·속성·성향에 맞는 특수 체질 인재가 입문하거나 직접 산문을 찾아와 입문을 청원합니다.",
   "같은 배분 사형제 2~3인이 같은 원류 계보 무공으로 함께 출전하면 양의진(+12%)·삼재진(+20%) 합격진이 발동하고 상성 불리가 반감됩니다.",
-  "화경(5단계)에 도달하면 환골탈태와 반로환동이 일어나 그동안 쌓인 노쇠(agingDecay)가 0으로 초기화됩니다.",
+  "화경(5단계)에 도달하면 환골탈태와 반로환동이 일어나 그동안 쌓인 노쇠가 0으로 초기화됩니다.",
   "위기나 세대 공백기에는 문파 봉문(3~10년)으로 유지비를 45% 줄이고 수련·비급 복원에 전념할 수 있습니다.",
-  "일대명문 이상이 되면 집법장로·전공장로·장경각주·외무당주 4대 핵심 보직을 임명해 문파 효율을 크게 높일 수 있습니다.",
-  "금기 마공은 수련 속도가 2배 넘게 빠르지만 심마가 쌓이고 발각 시 정파 연합의 무림공적 토벌 대상이 됩니다.",
-  "심마가 40 이상 쌓이면 절정 이상 돌파가 막힙니다. 폐관수련으로 정화하거나 불구대천의 원수를 베어 해소하세요.",
-  "10년마다 봄에 열리는 강호 만보경매장에서 개인 장착 신병·보갑·영물, 천지영약, 고대 잔결 비급을 입찰할 수 있습니다.",
-  "55세 이상 노고수나 태상장로는 인물 상세에서 직속 제자에게 일생의 진기를 쏟아붓는 임종 전공(傳功)을 시전할 수 있습니다."
+  "심마가 40 이상 쌓이면 절정 이상 돌파가 막힙니다. 폐관수련, 도려·사부와의 문답, 또는 원수 참살로 심마를 해소하세요.",
+  "10년마다 봄에 열리는 강호 만보경매장에서 개인 장착 신병·보갑·영물, 천지영약, 고대 잔결 비급을 입찰할 수 있습니다."
 ];
 
 const ui = {
@@ -328,7 +331,7 @@ function getInnerDemonBadgeHtml(char) {
   const d = Number(char?.innerDemon) || 0;
   if (d < 15) return "";
   const cls = d >= 40 ? "badge-danger" : "badge-demon";
-  const tip = d >= 40 ? "심마 40+: 절정 이상 돌파 차단 · 폐관 정화 또는 원수 참살 필요" : "심마 누적 중 (주화입마 위험 증가)";
+  const tip = d >= 40 ? "심마 40+: 절정 이상 돌파 차단 · 폐관/문답 정화 또는 원수 참살 필요" : "심마 누적 중 (주화입마 위험 증가)";
   return `<span class="badge ${cls}" title="${esc(tip)}">심마 ${d}</span>`;
 }
 
@@ -467,7 +470,7 @@ function commitAndRender() {
 }
 
 // =========================================================
-// 핵심 턴 진행 (1분기 / 1년 / 10년 + 사신/살수/조정/경매장 자동 정지)
+// 핵심 턴 진행 (1분기 / 1년 / 10년 + 사신/살수/조정/경매장/대화깨달음 연동)
 // =========================================================
 const AUTO_STOP_EVENTS = new Set([
   "century_genius_born",
@@ -507,6 +510,7 @@ async function advanceSeasons(count = 1) {
 
   const collectedEvents = [];
   const awakenedQueue = [];
+  const dialogueEnlQueue = [];
   let lastReport = null;
   let turnsRun = 0;
   let stopReason = null;
@@ -522,6 +526,9 @@ async function advanceSeasons(count = 1) {
     collectedEvents.push(...turnEvents);
     if (lastReport?.awakenedArts?.length) {
       awakenedQueue.push(...lastReport.awakenedArts);
+    }
+    if (lastReport?.dialogueEnlightenments?.length) {
+      dialogueEnlQueue.push(...lastReport.dialogueEnlightenments);
     }
 
     if (state.world.pendingSuccession) {
@@ -561,11 +568,14 @@ async function advanceSeasons(count = 1) {
   } else if (awakenedQueue.length > 0) {
     const first = awakenedQueue[0];
     showNotice(`${fullName(first.char)}이(가) '${first.art.name}' 숙련 100% 대성에 도달해 초식을 각성했습니다!`);
+  } else if (dialogueEnlQueue.length > 0) {
+    showNotice(dialogueEnlQueue[0].log?.narrative || "문답·논무 중 귀한 깨달음이 터졌습니다!");
   } else if (count >= 4) {
     showNotice(`${calName()} ${state.meta.worldYear}년 ${SEASONS[state.meta.season] || ""}까지 ${turnsRun}분기를 진행했습니다.`);
   }
 
   if (getApiKey()) {
+    let aiTouched = false;
     for (const aw of awakenedQueue.slice(0, 2)) {
       await generateEnlightenmentWithAI(state, {
         kind: "mastery_completed",
@@ -574,17 +584,30 @@ async function advanceSeasons(count = 1) {
         enlightenmentEntry: aw.enl,
         log: aw.log
       });
+      aiTouched = true;
+    }
+    for (const de of dialogueEnlQueue.slice(-2)) {
+      await generateEnlightenmentWithAI(state, {
+        kind: de.kind,
+        charId: de.charId,
+        artId: de.artId,
+        enlightenmentEntry: de.enlightenmentEntry,
+        log: de.log,
+        extra: de.extra
+      });
+      aiTouched = true;
     }
     const majorEvents = collectedEvents.filter((e) => e.importance >= 3).slice(-6);
     if (majorEvents.length > 0) {
       const aiRes = await enrichEventsWithAI(state, majorEvents, { allowRename: true });
       if (aiRes.ok && aiRes.updatedCount > 0) {
         showNotice(`연대기 기록 ${aiRes.updatedCount}건이 편찬되었습니다 (${aiRes.model}).`);
+        aiTouched = true;
       } else if (!aiRes.skipped && !aiRes.ok) {
         showNotice(`AI 서사 생략: ${aiRes.reason}`, true);
       }
     }
-    if (awakenedQueue.length > 0 || majorEvents.length > 0) {
+    if (aiTouched) {
       commitAndRender();
     }
   }
@@ -780,7 +803,6 @@ function renderOverviewTab(sect) {
   const hierarchy = getSectHierarchy(state, sect.id);
   let eventBannerHtml = renderSupremeSectBanner();
 
-  // 봉문(封門) 중 안내 배너
   if (sect.seclusionLock) {
     eventBannerHtml += `
       <section class="panel seclusion-lock-panel">
@@ -795,7 +817,6 @@ function renderOverviewTab(sect) {
     `;
   }
 
-  // 1) 후계자 지명 배너
   if (pendingSucc) {
     const candidates = Object.values(state.characters || {})
       .filter((c) => c.sectId === sect.id && c.status !== "dead" && c.status !== "retired" && !c.crippled)
@@ -839,7 +860,6 @@ function renderOverviewTab(sect) {
     `;
   }
 
-  // 2) 살수문 야습 긴급 배너
   if (pendingAssassin) {
     eventBannerHtml += `
       <section class="panel assassin-panel">
@@ -856,9 +876,15 @@ function renderOverviewTab(sect) {
     `;
   }
 
-  // 3) 타 문파 사신 방문 · 도전장 (양방향 외교) 배너
+  // 타 문파 사신 · 도전장 · 체질 인재 내방 배너
   if (pendingEnvoy) {
+    const isConSeeker = pendingEnvoy.type === "constitution_seeker";
     const isHostile = ["challenge", "extortion", "raid"].includes(pendingEnvoy.type);
+    const panelCls = isConSeeker ? "secret-panel" : `envoy-panel ${isHostile ? "hostile" : ""}`;
+    const rightBadge = isConSeeker
+      ? `<span class="badge badge-con">체질 인재 산문 내방 · ${esc(pendingEnvoy.payload?.fitLabel || "궁합")}</span>`
+      : `<span class="badge ${isHostile ? "badge-danger" : "badge-info"}">방문 세력: ${sectLink(pendingEnvoy.fromSectId, pendingEnvoy.fromSectName, "link-btn-accent")}</span>`;
+
     const optsHtml = (pendingEnvoy.options || [])
       .map((opt, idx) => {
         if (opt.needsLineup) {
@@ -869,10 +895,10 @@ function renderOverviewTab(sect) {
       .join("");
 
     eventBannerHtml += `
-      <section class="panel envoy-panel ${isHostile ? "hostile" : ""}">
+      <section class="panel ${panelCls}">
         <div class="panel-head">
           <h2 class="panel-title">${esc(pendingEnvoy.title)}</h2>
-          <span class="badge ${isHostile ? "badge-danger" : "badge-info"}">방문 세력: ${sectLink(pendingEnvoy.fromSectId, pendingEnvoy.fromSectName, "link-btn-accent")}</span>
+          ${rightBadge}
         </div>
         <p class="small" style="margin:0 0 8px;">${esc(pendingEnvoy.desc)}</p>
         <div class="controls-inline">${optsHtml}</div>
@@ -880,7 +906,6 @@ function renderOverviewTab(sect) {
     `;
   }
 
-  // 4) 조정(관부) 특무기관 개입 배너
   if (pendingCourt) {
     const optsHtml = (pendingCourt.options || [])
       .map(
@@ -900,7 +925,6 @@ function renderOverviewTab(sect) {
     `;
   }
 
-  // 5) 10년 주기 강호 만보경매장 개장 배너
   if (pendingAuction) {
     eventBannerHtml += `
       <section class="panel auction-panel">
@@ -917,7 +941,6 @@ function renderOverviewTab(sect) {
     `;
   }
 
-  // 6) 의뢰 돌발 2지선다 배너
   if (pendingDilemma) {
     eventBannerHtml += `
       <section class="panel dilemma-panel">
@@ -934,7 +957,6 @@ function renderOverviewTab(sect) {
     `;
   }
 
-  // 7) 문파 내·타 문파 돌발 사건 배너
   if (pendingSectEvent) {
     const optsHtml = (pendingSectEvent.options || [])
       .map(
@@ -954,7 +976,6 @@ function renderOverviewTab(sect) {
     `;
   }
 
-  // 8) 타 문파 전면전 중재 · 참전 요청
   if (pendingDip) {
     eventBannerHtml += `
       <section class="panel dip-panel">
@@ -973,7 +994,6 @@ function renderOverviewTab(sect) {
     `;
   }
 
-  // 9) 강호 비경 쟁탈전
   if (pendingRealm) {
     const lostArt = pendingRealm.rewardLostArtId ? state.martialArts?.[pendingRealm.rewardLostArtId] : null;
     eventBannerHtml += `
@@ -993,7 +1013,6 @@ function renderOverviewTab(sect) {
     `;
   }
 
-  // 10) 천하 위기 배너
   if (crisis) {
     const enemyHtml = crisis.topEnemies
       .map((e) => `${charLink(e.id, e.name)}(${esc(e.realmName)} · ${esc(e.primaryArtCategory)} · 무력 ${fmt(e.power)})`)
@@ -1025,7 +1044,6 @@ function renderOverviewTab(sect) {
     `;
   }
 
-  // 11) 천하비무대회 공고
   if (pendingTourney) {
     eventBannerHtml += `
       <section class="panel tourney-panel">
@@ -1042,7 +1060,6 @@ function renderOverviewTab(sect) {
     `;
   }
 
-  // 12) 분기별 강호 의뢰
   const commLimit = getCommissionLimit(sect);
   const commDone = sect.commissionsDoneThisTurn || 0;
   const commLocked = commDone >= commLimit || Boolean(pendingDilemma) || Boolean(sect.seclusionLock);
@@ -1086,7 +1103,6 @@ function renderOverviewTab(sect) {
     })
     .join("");
 
-  // 13) 문파 방침 · 봉문(封門) · 4대 핵심 보직 · 연단 · 신물 · 개인 신병 창고
   const policyOpts = Object.entries(SECT_POLICIES)
     .map(([k, v]) => `<option value="${esc(k)}" ${(sect.policy || "balanced") === k ? "selected" : ""}>${esc(v.name)}</option>`)
     .join("");
@@ -1213,7 +1229,6 @@ function renderOverviewTab(sect) {
     </div>
   `;
 
-  // 14) 시설 내정
   const facilityHtml = Object.keys(FACILITY_CONFIG)
     .map((key) => {
       const info = getFacilityUpgradeInfo(state, key);
@@ -1237,7 +1252,6 @@ function renderOverviewTab(sect) {
     })
     .join("");
 
-  // 15) 입문생 모집 + 재야 객경 초빙
   const canRecruitApprentice = (sect.lastApprenticeYear || 0) < state.meta.worldYear;
   const eligibleMasters = Object.values(state.characters || {})
     .filter((c) => c.sectId === sect.id && c.status !== "dead" && !c.crippled && typeof c.absGen === "number")
@@ -1260,23 +1274,28 @@ function renderOverviewTab(sect) {
           const genius = isCenturyGenius(c);
           const recOffer = (genius ? 240 : 80) + c.realm.rankIndex * 70;
           const preview = calculateRecruitChance(state, c.id, { silverOffer: recOffer, useIntel: false });
+          const fit = preview.conFit;
+          const fitBadge = fit?.matched
+            ? `<span class="badge badge-con" title="${esc(fit.reasons.join(", "))}">문파 ${esc(fit.label)} +${Math.round((preview.conFitBonus || 0) * 100)}%</span>`
+            : "";
           const artLinks = Object.keys(c.learnedArts || {})
             .filter((id) => Boolean(state.martialArts?.[id]))
             .map((id) => artLink(id, null, "link-btn-sub"))
             .join(", ");
 
           return `
-            <div class="item-card ${genius ? "genius-card" : ""}">
+            <div class="item-card ${genius ? "genius-card" : fit?.matched ? "con-card" : ""}">
               <div class="row">
                 <div>
                   ${charLink(c.id)}
                   ${getTalentBadgeHtml(c)}
                   ${getConBadgeHtml(c)}
+                  ${fitBadge}
                   <span class="badge">${esc(REALM_NAMES[c.realm.rankIndex])}</span>
                   <span class="small muted">${getCharacterAge(state, c)}세 · 객경(28냥/분기)</span>
                 </div>
                 <div class="controls-inline" style="margin-top:0;">
-                  <button class="btn-sm ${genius ? "btn-primary" : ""}" data-action="recruit-wanderer" data-char-id="${esc(c.id)}" data-offer="${recOffer}" data-intel="0" ${sect.seclusionLock ? "disabled" : ""}>
+                  <button class="btn-sm ${genius || fit?.matched ? "btn-primary" : ""}" data-action="recruit-wanderer" data-char-id="${esc(c.id)}" data-offer="${recOffer}" data-intel="0" ${sect.seclusionLock ? "disabled" : ""}>
                     초빙 (${fmt(recOffer)}냥 · ${fmt(preview.chance * 100)}%)
                   </button>
                   ${
@@ -1327,11 +1346,11 @@ function renderOverviewTab(sect) {
 
       <section class="panel">
         <div class="panel-head">
-          <h2 class="panel-title">인재 수급 (입문생 스승 지정 · 재야 객경)</h2>
+          <h2 class="panel-title">인재 수급 (입문생 스승 지정 · 체질 궁합 객경)</h2>
           <span class="small muted">정보 ${fmt(sect.resources.intel)} 보유</span>
         </div>
         <div class="item-card" style="margin-bottom:10px;">
-          <div class="small" style="margin-bottom:6px;"><strong>어린 입문생 모집 (연 1회 · 40냥 · 유지비 14냥)</strong></div>
+          <div class="small" style="margin-bottom:6px;"><strong>어린 입문생 모집 (연 1회 · 40냥 · 문파 궁합 체질 우선)</strong></div>
           <div class="controls-inline" style="margin-top:0;">
             <select id="apprentice-master-select" ${!canRecruitApprentice ? "disabled" : ""}>
               ${masterSelectOpts || `<option value="">직속 사부 자동 배정</option>`}
@@ -1432,7 +1451,7 @@ function renderDiscipleCardHtml(sect, c, hInfo, allMembers, ownedArts, sectLegac
     const warnParts = [];
     if (bt.tierWarning) warnParts.push(bt.tierWarning);
     if (scarcityMult < 1) warnParts.push(`천하 고수 포화 감쇠(×${fmt(scarcityMult, 2)})`);
-    if ((c.realm?.seclusionBonus || 0) > 0) warnParts.push(`폐관 깨달음(+${Math.round(c.realm.seclusionBonus * 100)}%) 대기 중`);
+    if ((c.realm?.seclusionBonus || 0) > 0) warnParts.push(`폐관·논무 깨달음(+${Math.round(c.realm.seclusionBonus * 100)}%) 대기 중`);
     if (warnParts.length > 0) {
       breakthroughWarnHtml = `<div class="warn-note">${esc(warnParts.join(" | "))}</div>`;
     }
@@ -1445,6 +1464,7 @@ function renderDiscipleCardHtml(sect, c, hInfo, allMembers, ownedArts, sectLegac
   const canAct = c.status === "active" && !c.crippled;
   const isBusy = c.status === "roaming" || c.status === "secluded";
   const bondCount = Object.keys(c.bonds || {}).length;
+  const dialogueReady = canAct && (c.lastDialogueYear || 0) < state.meta.worldYear;
 
   return `
     <div class="item-card ${genius ? "genius-card" : con ? "con-card" : ""}">
@@ -1472,7 +1492,7 @@ function renderDiscipleCardHtml(sect, c, hInfo, allMembers, ownedArts, sectLegac
         HP ${c.stats.hp}/${c.stats.maxHp} | 근골 ${eff.physique} · 오성 ${eff.insight} · 심성 ${eff.mind} | 경계: ${esc(stage.label)}${masterBonus > 0 ? ` | 지도·유대 +${Math.round(masterBonus * 100)}%` : ""}${bondCount > 0 ? ` | 인연 ${bondCount}명` : ""}
       </div>
       <div class="small muted" style="margin-top:2px;">
-        무공(상세에서 장착·신병·전공·사문정리): ${learnedHtml || "없음"}
+        무공: ${learnedHtml || "없음"}
       </div>
 
       ${
@@ -1493,7 +1513,7 @@ function renderDiscipleCardHtml(sect, c, hInfo, allMembers, ownedArts, sectLegac
       }
 
       <div class="controls-inline">
-        <button class="btn-sm" data-action="open-char-detail" data-char-id="${esc(c.id)}">상세 · 무공/신병 · 전공/처분</button>
+        <button class="btn-sm ${dialogueReady ? "btn-jade" : ""}" data-action="open-char-detail" data-char-id="${esc(c.id)}">상세 · 문답/논무 · 신병</button>
 
         ${
           canAct
@@ -2265,7 +2285,7 @@ function navigateDetailBack() {
 }
 
 // ---------------------------------------------------------
-// 상세 모달 1: 인물 상세 (무공 장착 · 개인 신병 · 임종 전공 · 사문 정리 · 배분 · 인연 · 깨달음)
+// 상세 모달 1: 인물 상세 (문답·논무 청하기 · 무공 장착 · 신병 · 전공 · 사문 정리 · 배분 · 인연 · 깨달음)
 // ---------------------------------------------------------
 function openCharacterDetailModal(charId, options = {}) {
   const c = state.characters?.[charId];
@@ -2284,6 +2304,7 @@ function openCharacterDetailModal(charId, options = {}) {
   const pow = calculateCombatPower(state, c);
   const talent = getTalentInfo(c);
   const con = getConstitutionInfo(c);
+  const conFit = con && sect ? scoreConstitutionSectFit(state, c, sect) : null;
   const personalCeil = getPersonalRealmCeiling(c);
   const harmony = checkInnerOuterHarmony(state, c);
   const posTitle = getPositionTitleForChar(sect, c.id);
@@ -2322,7 +2343,50 @@ function openCharacterDetailModal(charId, options = {}) {
     `;
   }
 
-  // 2) v5 문파 특별 의식 · 처분 (임종 전공 傳功 · 사문 정리 파문/폐공)
+  // 2) 문답 · 논무 청하기 (사부 · 사숙 · 사형제 · 타 문파 인연/우호 고수)
+  let dialogueBlockHtml = "";
+  if (isPlayerMember && c.status === "active" && !c.crippled) {
+    const partners = getDialoguePartners(state, c.id);
+    const doneThisYear = (c.lastDialogueYear || 0) >= state.meta.worldYear;
+    const sectPartners = partners.filter((p) => p.scope === "sect");
+    const crossPartners = partners.filter((p) => p.scope === "cross");
+
+    const optGroups = [
+      sectPartners.length
+        ? `<optgroup label="사문 내 문답 (사부·태상장로: 병목·돌파 / 사숙·사형제: 숙련·심마)">
+             ${sectPartners
+               .map((p) => `<option value="${esc(p.id)}">[${esc(p.relLabel)}] ${esc(p.name)} (${esc(p.realmName)} · ${esc(p.artSummary)})</option>`)
+               .join("")}
+           </optgroup>`
+        : "",
+      crossPartners.length
+        ? `<optgroup label="타 문파 · 강호 논무 (타산지석: 경험치·돌파·오성+1 기연)">
+             ${crossPartners
+               .map((p) => `<option value="${esc(p.id)}">[${esc(p.relLabel)}] ${esc(p.name)} (${esc(p.realmName)} · ${esc(p.artSummary)})</option>`)
+               .join("")}
+           </optgroup>`
+        : ""
+    ].filter(Boolean).join("");
+
+    dialogueBlockHtml = `
+      <div class="item-card" style="border-color:rgba(78,168,138,0.55);margin-bottom:8px;">
+        <div class="small" style="margin-bottom:5px;">
+          <strong style="color:var(--jade);">무학 문답 · 논무(論武) 청하기 (인물당 연 1회)</strong>
+          <span class="muted"> · 사부·사숙·사형제 또는 타 문파 지기/고수와 대화해 병목 단축·숙련·돌파 깨달음을 얻습니다.</span>
+        </div>
+        <div class="controls-inline" style="margin-top:0;">
+          <select id="dialogue-partner-select" ${doneThisYear || partners.length === 0 ? "disabled" : ""}>
+            ${optGroups || `<option value="">대화 가능한 상대가 없습니다</option>`}
+          </select>
+          <button class="btn-sm btn-jade" data-action="hold-dialogue" data-char-id="${esc(c.id)}" ${doneThisYear || partners.length === 0 ? "disabled" : ""}>
+            ${doneThisYear ? "올해 문답 완료" : "문답 · 논무 청하기"}
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
+  // 3) 문파 특별 의식 · 처분 (임종 전공 傳功 · 사문 정리 파문/폐공)
   let specialActionsHtml = "";
   if (isPlayerMember) {
     const canTransmit =
@@ -2372,10 +2436,10 @@ function openCharacterDetailModal(charId, options = {}) {
         `
         : "";
 
-    specialActionsHtml = transmitBlock + punishBlock;
+    specialActionsHtml = dialogueBlockHtml + transmitBlock + punishBlock;
   }
 
-  // 3) 개인 장착 신병 · 보갑 · 영물
+  // 4) 개인 장착 신병 · 보갑 · 영물
   let gearSectionHtml = "";
   if (isPlayerMember) {
     const sectGears = (sect.ownedGearIds || []).map((gid) => state.gears?.[gid]).filter(Boolean);
@@ -2415,7 +2479,7 @@ function openCharacterDetailModal(charId, options = {}) {
     `;
   }
 
-  // 4) 실제 형성된 인물 인연 · 원한(bonds)
+  // 5) 실제 형성된 인물 인연 · 원한(bonds)
   const bondEntries = Object.entries(c.bonds || {})
     .filter(([oid]) => Boolean(state.characters?.[oid]))
     .map(([oid, b]) => ({ other: state.characters[oid], bond: b }));
@@ -2440,7 +2504,7 @@ function openCharacterDetailModal(charId, options = {}) {
         .join("")
     : `<div class="small muted">아직 강호나 문파에서 특별히 각인된 인연·원한이 없습니다.</div>`;
 
-  // 5) AI 인물 열전 사료
+  // 6) AI 인물 열전 사료
   const dl = c.detailedLore;
   const loreSectionHtml = dl
     ? `
@@ -2486,7 +2550,7 @@ function openCharacterDetailModal(charId, options = {}) {
       </div>
     `;
 
-  // 6) 장착 및 습득 무공 (최대 3슬롯 수동 장착 & 주력 지정)
+  // 7) 장착 및 습득 무공 (최대 3슬롯 수동 장착 & 주력 지정)
   const equippedCount = Object.values(c.learnedArts || {}).filter((x) => x.equipped).length;
   const artEntries = Object.entries(c.learnedArts || {})
     .filter(([artId]) => Boolean(state.martialArts?.[artId]))
@@ -2539,7 +2603,7 @@ function openCharacterDetailModal(charId, options = {}) {
         .join("")
     : `<div class="small muted">습득한 무공이 없습니다.</div>`;
 
-  // 7) 깨달음의 연대기
+  // 8) 깨달음의 연대기
   const enlLogs = (c.enlightenmentLogs || []).slice().reverse();
   const enlHtml = enlLogs.length
     ? enlLogs
@@ -2557,7 +2621,7 @@ function openCharacterDetailModal(charId, options = {}) {
           `
         )
         .join("")
-    : `<div class="small muted">아직 기록된 돌파·대성·창안 깨달음이 없습니다.</div>`;
+    : `<div class="small muted">아직 기록된 돌파·비무·문답·대성 깨달음이 없습니다.</div>`;
 
   const historyLogs = getCharacterHistory(state, c.id);
   const historyHtml = historyLogs.length
@@ -2587,6 +2651,7 @@ function openCharacterDetailModal(charId, options = {}) {
       ${getPositionBadgeHtml(sect, c.id)}
       ${getTalentBadgeHtml(c)}
       ${getConBadgeHtml(c)}
+      ${conFit?.matched ? `<span class="badge badge-jade" title="${esc(conFit.reasons.join(", "))}">문파 궁합: ${esc(conFit.label)}</span>` : ""}
       ${getInnerDemonBadgeHtml(c)}
       ${harmony.hasHarmony ? `<span class="badge badge-jade">내외합일 (+10%)</span>` : ""}
       ${harmony.hasElementConflict ? `<span class="badge badge-danger">음양상충 (-6%)</span>` : ""}
@@ -2743,7 +2808,7 @@ function openSectDetailModal(sectId, options = {}) {
         <div class="controls-inline" style="margin-top:0;">
           <button class="btn-sm" data-action="dip-gift" data-sect-id="${esc(s.id)}" ${locked ? "disabled" : ""}>예물 증정 (120냥)</button>
           <button class="btn-sm btn-jade" data-action="dip-alliance" data-sect-id="${esc(s.id)}" ${locked || isAllied || rel < 45 ? "disabled" : ""}>혈맹 제안 (45+ · 160냥)</button>
-          <button class="btn-sm" data-action="dip-joint" data-sect-id="${esc(s.id)}" ${locked || rel < 30 ? "disabled" : ""}>합동 수련 (30+ · 70냥)</button>
+          <button class="btn-sm" data-action="dip-joint" data-sect-id="${esc(s.id)}" ${locked || rel < 30 ? "disabled" : ""}>합동 수련·논무 (30+ · 70냥)</button>
           <button class="btn-sm btn-jade" data-action="open-lineup" data-kind="friendly_exchange" data-sect-id="${esc(s.id)}" ${locked || myActiveChars.length === 0 ? "disabled" : ""}>친선 교류전 편성</button>
           <button class="btn-sm" data-action="dip-exchange-art" data-sect-id="${esc(s.id)}" ${locked || rel < 55 ? "disabled" : ""}>비급 교환 (55+ · 180냥)</button>
           <button class="btn-primary btn-sm" data-action="open-lineup" data-kind="sect_match" data-sect-id="${esc(s.id)}" ${locked || myActiveChars.length === 0 ? "disabled" : ""}>공식 비무 편성</button>
@@ -2803,6 +2868,7 @@ function openSectDetailModal(sectId, options = {}) {
                     const pow = calculateCombatPower(state, c).total;
                     const primaryArt = getPrimaryArtObj(c);
                     const hInfo = hierarchy.byCharId[c.id];
+                    const harm = checkInnerOuterHarmony(state, c);
                     return `
                       <div class="item-card ${isCenturyGenius(c) ? "genius-card" : ""}">
                         <div class="row">
@@ -2812,6 +2878,7 @@ function openSectDetailModal(sectId, options = {}) {
                             ${getPositionBadgeHtml(s, c.id)}
                             ${getTalentBadgeHtml(c)}
                             ${getConBadgeHtml(c)}
+                            ${harm.hasHarmony ? `<span class="badge badge-jade">내외합일</span>` : ""}
                             <span class="badge">${esc(REALM_NAMES[c.realm.rankIndex])}</span>
                             ${getStatusBadgeHtml(c)}
                           </div>
@@ -2877,6 +2944,7 @@ function openSectDetailModal(sectId, options = {}) {
       ${parentSect ? `<span class="badge badge-purple">분파 (모문파: ${esc(parentSect.name)})</span>` : ""}
       ${s.status === "extinct" ? `<span class="badge badge-danger">멸문 (${s.extinctYear}년)</span>` : `<span class="badge badge-jade">활성</span>`}
       <span class="badge">방침: ${esc(SECT_POLICIES[s.policy || "balanced"]?.name || "중용 유지")}</span>
+      <span class="badge">시설: 연무${s.facilities?.trainingGround || 0}·장경${s.facilities?.library || 0}·약방${s.facilities?.apothecary || 0}·표국${s.facilities?.escortAgency || 0}</span>
       <span class="badge">관부 우호: ${s.courtFavor || 0}</span>
     </div>
 
@@ -3012,7 +3080,7 @@ function openArtDetailModal(artId, options = {}) {
           `
         )
         .join("")
-    : `<div class="small muted">아직 기록된 창안·개량·대성 영감이 없습니다.</div>`;
+    : `<div class="small muted">아직 기록된 창안·비무·문답·대성 영감이 없습니다.</div>`;
 
   const childHtml = childArts.length
     ? childArts
@@ -3086,7 +3154,7 @@ function openArtDetailModal(artId, options = {}) {
       <div class="small" style="margin-top:4px;"><strong>소장 문파:</strong> ${holdingSects.length ? holdingSects.map((s) => sectLink(s.id)).join(", ") : "없음 (실전)"}</div>
     </div>
 
-    <div class="panel-title" style="margin:12px 0 6px;">전승 · 창안 · 대성 깨달음 (${notes.length}건)</div>
+    <div class="panel-title" style="margin:12px 0 6px;">전승 · 창안 · 비무 · 대성 깨달음 (${notes.length}건)</div>
     ${notesHtml}
 
     <hr class="divider" />
@@ -3099,7 +3167,7 @@ function openArtDetailModal(artId, options = {}) {
 }
 
 // ---------------------------------------------------------
-// 상세 모달 4: 본격 전투씬 + 합격진 + 합(合) 공방 기록 모달
+// 상세 모달 4: 본격 전투씬 + 합격진 + 비무 중 깨달음 + 합(合) 공방 기록
 // ---------------------------------------------------------
 function buildBattleSceneBlockHtml(log) {
   const scene = log?.outcome?.battleScene;
@@ -3133,6 +3201,18 @@ function openMatchResultModal(matchResult, titleOverride = null) {
   const schismMeta = matchResult.schismMeta || matchResult.log?.outcome?.schismMeta;
   const formA = matchResult.formationA || matchResult.log?.outcome?.formationA;
   const formB = matchResult.formationB || matchResult.log?.outcome?.formationB;
+
+  const allCombatEnls = matchResult.combatEnlightenments ||
+    (matchResult.matches || []).flatMap((m) => m.combatEnlightenments || []);
+
+  const combatEnlBanner = allCombatEnls.length
+    ? `<div class="enlightenment-card" style="margin-bottom:10px;">
+         <div class="small" style="font-weight:700;color:var(--jade);margin-bottom:3px;">비무 중 실전 깨달음 발현 (${allCombatEnls.length}건)</div>
+         ${allCombatEnls
+           .map((ce) => `<div class="small">${charLink(ce.charId, ce.charName, "link-btn-accent")}: ${esc(ce.enlightenmentEntry?.insight || ce.log?.narrative || "")}</div>`)
+           .join("")}
+       </div>`
+    : "";
 
   const matchesHtml = (matchResult.matches || [])
     .map((m) => {
@@ -3182,6 +3262,7 @@ function openMatchResultModal(matchResult, titleOverride = null) {
             <div>
               ${m.lifeDeathBreak ? `<span class="badge badge-genius">생사경 파경!</span>` : ""}
               ${m.demonCleansed ? `<span class="badge badge-jade">원수 참살 · 심마 해소 돈오!</span>` : ""}
+              ${(m.combatEnlightenments || []).length ? `<span class="badge badge-jade">실전 깨달음!</span>` : ""}
               <span class="badge ${m.lethalKill ? "badge-danger" : "badge-accent"}">${esc(m.winnerName)} 승 (${m.roundsPlayed}합${m.lethalKill ? " · 전사" : ""})</span>
             </div>
           </div>
@@ -3214,6 +3295,7 @@ function openMatchResultModal(matchResult, titleOverride = null) {
   const bodyHtml = `
     ${schismBanner}
     ${formationBanner}
+    ${combatEnlBanner}
     <div class="log-entry imp-3" style="margin-bottom:12px;">
       <div class="small muted">연대기 기록</div>
       <div id="match-modal-narrative" style="margin-top:3px;">${esc(matchResult.log?.narrative || "")}</div>
@@ -3276,6 +3358,7 @@ function wrapSingleDuelAsMatchResult(duel, log, playerSectName, enemySectName, w
     winnerSectName: won ? playerSectName : enemySectName,
     loserSectName: won ? enemySectName : playerSectName,
     log,
+    combatEnlightenments: duel.combatEnlightenments || [],
     matches: [{ matchNo: 1, fighterA: nameA, fighterB: nameB, ...duel }]
   };
 }
@@ -3288,6 +3371,24 @@ async function runBattleSceneAI(matchResult, battleKind = "match") {
     saveState(state);
     renderAll();
     refreshOpenMatchModalIfNeeded(matchResult);
+  }
+
+  // 비무 중 본 문파 제자에게 깨달음이 터졌다면 AI로 깨달음 본문도 편찬
+  const playerEnls = (matchResult.combatEnlightenments || []).filter(
+    (ce) => state.characters?.[ce.charId]?.sectId === state.meta.playerSectId
+  );
+  for (const ce of playerEnls.slice(0, 2)) {
+    await generateEnlightenmentWithAI(state, {
+      kind: "combat_enlightenment",
+      charId: ce.charId,
+      artId: ce.artId,
+      enlightenmentEntry: ce.enlightenmentEntry,
+      log: ce.log,
+      extra: ce.extra
+    });
+  }
+  if (playerEnls.length > 0) {
+    commitAndRender();
   }
 }
 
@@ -3424,7 +3525,6 @@ function renderLineupModal() {
       ? ["대표 출전"]
       : ["1번 · 선봉", "2번 · 중견", "3번 · 부장", "4번 · 대장"];
 
-  // 사형제 합격진 실시간 시뮬레이션
   const uniqueCharCount = new Set(ctx.slots.map((s) => s.charId)).size;
   const formation = uniqueCharCount === ctx.slots.length
     ? evaluateFormationSynergy(state, ctx.slots)
@@ -3571,7 +3671,6 @@ async function confirmLineupAndExecute() {
   const { kind, targetSectId } = ctx;
   closeLineupModal();
 
-  // 1) 능동 문파 비무 / 친선 교류전
   if (kind === "sect_match" || kind === "friendly_exchange") {
     const res = simulateSectMatch(state, state.meta.playerSectId, targetSectId, {
       mode: "winner_stays",
@@ -3586,7 +3685,6 @@ async function confirmLineupAndExecute() {
     return;
   }
 
-  // 2) 타 문파 사신·도전장·산문 습격 응전
   if (kind === "envoy_friendly" || kind === "envoy_challenge" || kind === "envoy_raid") {
     const choiceKey = kind === "envoy_raid" ? "defend_lineup" : "accept_lineup";
     const res = resolveEnvoy(state, choiceKey, { teamAPlan });
@@ -3603,7 +3701,6 @@ async function confirmLineupAndExecute() {
     return;
   }
 
-  // 3) 살수문 야습 호위 교전
   if (kind === "assassin_guard") {
     const res = resolveAssassinRaid(state, "guard", { teamAPlan });
     if (!res.ok) { showNotice(res.reason, true); return; }
@@ -3624,7 +3721,6 @@ async function confirmLineupAndExecute() {
     return;
   }
 
-  // 4) 강호 비경 쟁탈전
   if (kind === "secret_realm") {
     const realmBefore = state.world.pendingSecretRealm;
     const res = resolveSecretRealm(state, { skip: false, teamAPlan });
@@ -3647,7 +3743,6 @@ async function confirmLineupAndExecute() {
     return;
   }
 
-  // 5) 천하비무대회
   if (kind === "tournament") {
     const res = runTournament(state, { teamAPlan });
     if (!res.ok) { showNotice(res.reason, true); return; }
@@ -3660,7 +3755,6 @@ async function confirmLineupAndExecute() {
     return;
   }
 
-  // 6) 천하 위기 결전
   if (kind === "crisis_stage12" || kind === "crisis_stage3") {
     const crisisBefore = getCrisisSummary(state);
     const res = resolveCrisisAction(state, "dispatch", { teamAPlan });
@@ -3881,6 +3975,37 @@ document.addEventListener("click", async (e) => {
     renderAll();
   }
 
+  // 인물 상세: 사부·사숙·사형제·타 문파 문답/논무 청하기
+  else if (action === "hold-dialogue") {
+    const charId = btn.dataset.charId;
+    const partnerId = document.getElementById("dialogue-partner-select")?.value;
+    const res = holdMartialDialogue(state, charId, partnerId);
+    if (!res.ok) {
+      showNotice(res.reason, true);
+      return;
+    }
+    showNotice(res.enlightened ? res.log.narrative : res.message);
+    commitAndRender();
+    openCharacterDetailModal(charId, { fromBack: true });
+    if (res.enlightened && res.enlightenmentEntry && getApiKey()) {
+      const aiRes = await generateEnlightenmentWithAI(state, {
+        kind: res.kind,
+        charId: res.charId,
+        artId: res.artId,
+        enlightenmentEntry: res.enlightenmentEntry,
+        log: res.log,
+        extra: res.extra
+      });
+      if (aiRes.ok) {
+        showNotice(`문답 깨달음: ${res.enlightenmentEntry.insight}`);
+        commitAndRender();
+        if (ui.currentDetail?.type === "char" && ui.currentDetail.id === charId) {
+          openCharacterDetailModal(charId, { fromBack: true });
+        }
+      }
+    }
+  }
+
   // 강호 만보경매장 입찰 · 마감 정산
   else if (action === "bid-auction-lot") {
     const res = placeAuctionBid(state, btn.dataset.lotId);
@@ -3896,7 +4021,7 @@ document.addEventListener("click", async (e) => {
     if (res.ok) commitAndRender();
   }
 
-  // 타 문파 사신(비전투 선택) · 조정 개입 · 살수문 매수 · 암살 청부
+  // 타 문파 사신(체질 내방 포함) · 조정 개입 · 살수문 매수 · 암살 청부
   else if (action === "resolve-envoy") {
     const res = resolveEnvoy(state, btn.dataset.choice);
     showNotice(res.ok ? res.log?.narrative || "사신 사안을 처리했습니다." : res.reason, !res.ok);
@@ -3930,7 +4055,7 @@ document.addEventListener("click", async (e) => {
     }
   }
 
-  // 문파 봉문(封門) · 임종 전공(傳功) · 사문 정리(파문/폐공) · 개인 신병 장착
+  // 문파 봉문 · 임종 전공 · 사문 정리 · 개인 신병 장착
   else if (action === "start-seclusion-lock") {
     const res = startSectSeclusionLock(state, Number(btn.dataset.years) || 3);
     showNotice(res.ok ? res.log.narrative : res.reason, !res.ok);
@@ -4033,7 +4158,7 @@ document.addEventListener("click", async (e) => {
     showNotice(`심층 무학 해설서 편찬 완료 (${res.model}).`);
   }
 
-  // 의뢰 · 의뢰 돌발 선택 · 문파 사건 · 입문생 · 포상 · 연단 · 영약 · 신물 · 유람/폐관/은거 · 후계
+  // 의뢰 · 의뢰 돌발 선택 · 문파 사건(연회 논무 깨달음 포함) · 입문생 · 포상 · 연단 · 영약 · 신물 · 유람/폐관/은거 · 후계
   else if (action === "dispatch-comm") {
     const commId = btn.dataset.commId;
     const charId = document.getElementById(`comm-char-${commId}`)?.value;
@@ -4065,8 +4190,21 @@ document.addEventListener("click", async (e) => {
     const res = resolveSectEvent(state, btn.dataset.choice);
     if (!res.ok) showNotice(res.reason, true);
     else {
-      if (res.log) showNotice(res.log.narrative);
+      const msg = res.dialogueEnlightenment?.log?.narrative || res.log?.narrative;
+      if (msg) showNotice(msg);
       commitAndRender();
+      if (res.dialogueEnlightenment && getApiKey()) {
+        const de = res.dialogueEnlightenment;
+        await generateEnlightenmentWithAI(state, {
+          kind: de.kind,
+          charId: de.charId,
+          artId: de.artId,
+          enlightenmentEntry: de.enlightenmentEntry,
+          log: de.log,
+          extra: de.extra
+        });
+        commitAndRender();
+      }
     }
   } else if (action === "recruit-apprentice") {
     const masterId = document.getElementById("apprentice-master-select")?.value || null;
@@ -4128,7 +4266,7 @@ document.addEventListener("click", async (e) => {
     }
   }
 
-  // 타 문파 능동 외교 행동
+  // 타 문파 능동 외교 행동 (합동수련 논무 깨달음 AI 연동)
   else if (action === "dip-gift") {
     const sid = btn.dataset.sectId;
     const res = sendDiplomaticGift(state, sid, 120);
@@ -4146,8 +4284,24 @@ document.addEventListener("click", async (e) => {
   } else if (action === "dip-joint") {
     const sid = btn.dataset.sectId;
     const res = requestJointTraining(state, sid);
-    showNotice(res.ok ? res.log.narrative : res.reason, !res.ok);
-    if (res.ok) { commitAndRender(); openSectDetailModal(sid, { fromBack: true }); }
+    const msg = res.dialogueEnlightenment?.log?.narrative || res.log?.narrative;
+    showNotice(res.ok ? msg : res.reason, !res.ok);
+    if (res.ok) {
+      commitAndRender();
+      openSectDetailModal(sid, { fromBack: true });
+      if (res.dialogueEnlightenment && getApiKey()) {
+        const de = res.dialogueEnlightenment;
+        await generateEnlightenmentWithAI(state, {
+          kind: de.kind,
+          charId: de.charId,
+          artId: de.artId,
+          enlightenmentEntry: de.enlightenmentEntry,
+          log: de.log,
+          extra: de.extra
+        });
+        commitAndRender();
+      }
+    }
   } else if (action === "dip-exchange-art") {
     const sid = btn.dataset.sectId;
     const res = exchangeArtWithSect(state, sid);
@@ -4233,7 +4387,7 @@ document.addEventListener("click", async (e) => {
     }
   }
 
-  // 설정 · 세이브 · 내정 · 초빙 · 치료 · 돌파(반로환동/깨달음 API) · 전수 · 로그 필터
+  // 설정 · 세이브 · 내정 · 초빙 · 치료 · 돌파 · 전수 · 로그 필터
   else if (action === "save-api-settings") {
     setApiKey(document.getElementById("input-api-key")?.value || "");
     setModelMode(document.getElementById("select-model-mode")?.value || "auto");
@@ -4345,7 +4499,6 @@ document.addEventListener("change", async (e) => {
 
   const action = el.dataset.action;
 
-  // 출전 편성 모달 드롭다운 실시간 갱신 (합격진·상성 즉시 반영)
   if (action === "lineup-char-change" && ui.lineupContext) {
     const idx = Number(el.dataset.slotIdx);
     const charId = el.value;
@@ -4459,7 +4612,6 @@ document.addEventListener("submit", async (e) => {
     return;
   }
 
-  // 신규 무공 창안 (API 켜져 있으면 임시명 선노출 없이 AI 작명·영감 확정 후 일괄 반영)
   if (e.target.id === "create-art-form") {
     e.preventDefault();
     const creatorId = document.getElementById("cr-creator")?.value;
@@ -4497,7 +4649,6 @@ document.addEventListener("submit", async (e) => {
     return;
   }
 
-  // 기존 무공 승화(개량) · 잔결/초고 복원 (API 켜져 있으면 AI 작명 확정 후 일괄 반영)
   if (e.target.id === "evolve-art-form") {
     e.preventDefault();
     const parentArtId = document.getElementById("ev-art")?.value;
