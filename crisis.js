@@ -4,8 +4,10 @@ import {
   getYearRealmCap,
   getCategoryPreset,
   rollTalentGrade,
-  rollConstitution
+  rollConstitution,
+  calculateSectHistoryBreakdown
 } from "./realmRules.js";
+import { generateArtMoves } from "./naming.js";
 import {
   calculateCombatPower,
   getPrimaryArtEntry,
@@ -116,6 +118,11 @@ function getCrisisNames(state) {
   return { ...DEFAULT_CRISIS_NAMES, ...(state.world?.crisisTemplates || {}) };
 }
 
+function syncHistoryScore(state, sect) {
+  if (!sect) return;
+  sect.historyScore = calculateSectHistoryBreakdown(state, sect).total;
+}
+
 function pushEvent(state, events, payload) {
   const year = state.meta.worldYear;
   const season = state.meta.season;
@@ -145,7 +152,7 @@ function getActiveSects(state) {
 
 function getActiveMembers(state, sectId) {
   return Object.values(state.characters || {}).filter(
-    (c) => c.sectId === sectId && c.status === "active"
+    (c) => c.sectId === sectId && c.status === "active" && !c.crippled
   );
 }
 
@@ -178,6 +185,8 @@ export function processWorldCrisesAndTournaments(state) {
   const events = [];
   const year = state.meta.worldYear;
   const season = state.meta.season;
+  const playerSect = state.sects?.[state.meta.playerSectId];
+  const isLocked = Boolean(playerSect?.seclusionLock);
 
   const pendingTourney = state.world.tournaments.pending;
   if (pendingTourney && (year > pendingTourney.year || season >= 4)) {
@@ -206,8 +215,9 @@ export function processWorldCrisesAndTournaments(state) {
     scheduleTournament(state, events);
   }
 
-  // 강호 비경 쟁탈전 출현 (천지영약 · 실전 비급 기연, 14년+, 18년 쿨타임, 봄/가을)
+  // 강호 비경 쟁탈전 출현 (봉문 중에는 플레이어 대상 출현 생략)
   const canTriggerSecretRealm =
+    !isLocked &&
     year >= 14 &&
     (season === 1 || season === 3) &&
     !state.world.activeCrisis &&
@@ -326,18 +336,23 @@ export function resolveSecretRealm(state, options = {}) {
   const chosenCharId = slot0?.charId || options.playerCharId || null;
   const chosenArtId = slot0?.artId || options.playerArtId || null;
 
+  if (!options.skip && playerSect?.seclusionLock) {
+    return { ok: false, reason: "문파 봉문(封門) 중에는 비경 쟁탈전에 출전할 수 없습니다. 봉문을 해제하거나 포기하세요." };
+  }
+
   state.world.pendingSecretRealm = null;
   state.world.lastSecretRealmYear = year;
 
   if (options.skip || !chosenCharId || !playerSect) {
     if (rivalSect && rivalSect.status === "active") {
       rivalSect.resources.elixirs = (rivalSect.resources.elixirs || 0) + 1;
-      rivalSect.resources.reputation += 35;
+      rivalSect.resources.reputation += 22;
       if (realm.rewardLostArtId && state.martialArts?.[realm.rewardLostArtId]) {
         const art = state.martialArts[realm.rewardLostArtId];
         art.integrity = "intact";
         if (!rivalSect.ownedArtIds.includes(art.id)) rivalSect.ownedArtIds.push(art.id);
       }
+      syncHistoryScore(state, rivalSect);
     }
     if (realm.ruinId && state.world.ruins?.[realm.ruinId]) {
       state.world.ruins[realm.ruinId].explored = true;
@@ -354,9 +369,9 @@ export function resolveSecretRealm(state, options = {}) {
   }
 
   const fighter = state.characters?.[chosenCharId];
-  if (!fighter || fighter.sectId !== playerSect.id || fighter.status !== "active") {
+  if (!fighter || fighter.sectId !== playerSect.id || fighter.status !== "active" || fighter.crippled) {
     state.world.pendingSecretRealm = realm;
-    return { ok: false, reason: "파견할 수 있는 활동 제자가 아닙니다." };
+    return { ok: false, reason: "파견할 수 있는 건강한 활동 제자가 아닙니다." };
   }
 
   const rivalMembers = rivalSect
@@ -386,7 +401,7 @@ export function resolveSecretRealm(state, options = {}) {
   let recoveredArt = null;
   if (won) {
     playerSect.resources.elixirs = (playerSect.resources.elixirs || 0) + (realm.rewardElixirs || 1);
-    playerSect.resources.reputation += 32;
+    playerSect.resources.reputation += 24;
     playerSect.resources.silver += 85;
     fighter.loyalty = clamp((fighter.loyalty ?? 70) + 6, 0, 100);
 
@@ -399,13 +414,15 @@ export function resolveSecretRealm(state, options = {}) {
     }
   } else if (rivalSect) {
     rivalSect.resources.elixirs = (rivalSect.resources.elixirs || 0) + 1;
-    rivalSect.resources.reputation += 32;
+    rivalSect.resources.reputation += 24;
   }
 
   if (rivalSect) {
     playerSect.relations[rivalSect.id] = clamp((playerSect.relations[rivalSect.id] || 0) - 14, -100, 100);
     rivalSect.relations[playerSect.id] = clamp((rivalSect.relations[playerSect.id] || 0) - 14, -100, 100);
+    syncHistoryScore(state, rivalSect);
   }
+  syncHistoryScore(state, playerSect);
 
   state.world.secretRealmHistory.push({
     id: realm.id,
@@ -441,7 +458,7 @@ export function resolveSecretRealm(state, options = {}) {
 }
 
 // =========================================================
-// 3. 주기적 천하비무대회 (출전 주력 무공 지원 · 영단 보상)
+// 3. 주기적 천하비무대회 (출전 주력 무공 지원 · 새 명성/역사점수 동기화)
 // =========================================================
 function scheduleTournament(state, events) {
   const year = state.meta.worldYear;
@@ -477,12 +494,17 @@ export function runTournament(state, options = {}) {
   }
 
   const playerSectId = state.meta.playerSectId;
+  const playerSect = state.sects?.[playerSectId];
   const slot0 = Array.isArray(options.teamAPlan) && options.teamAPlan.length > 0 ? options.teamAPlan[0] : null;
   const chosenCharId = slot0?.charId || options.playerCharId || null;
   const chosenArtId = slot0?.artId || options.playerArtId || null;
 
+  if (chosenCharId && playerSect?.seclusionLock) {
+    return { ok: false, reason: "문파 봉문(封門) 중에는 천하비무대회에 출전할 수 없습니다. 불참 관전하거나 봉문을 해제하세요." };
+  }
+
   const playerChar = chosenCharId ? state.characters?.[chosenCharId] : null;
-  if (chosenCharId && (!playerChar || playerChar.sectId !== playerSectId || playerChar.status !== "active")) {
+  if (chosenCharId && (!playerChar || playerChar.sectId !== playerSectId || playerChar.status !== "active" || playerChar.crippled)) {
     return { ok: false, reason: "출전 가능한 본 세력 소속 활동 제자가 아닙니다." };
   }
 
@@ -495,7 +517,7 @@ export function runTournament(state, options = {}) {
   }
 
   for (const c of Object.values(state.characters || {})) {
-    if (c.status === "active" && c.sectId === null && (c.realm?.rankIndex ?? 0) >= 2) {
+    if (c.status === "active" && !c.crippled && c.sectId === null && c.origin !== "살수문" && (c.realm?.rankIndex ?? 0) >= 2) {
       repMap.set(c.id, c);
     }
   }
@@ -569,14 +591,13 @@ export function runTournament(state, options = {}) {
     champion.title = "천하제일인";
   }
   champion.realm.exp = Number(clamp((champion.realm.exp || 0) + 4.5, 0, 100).toFixed(2));
-  champion.feats = champion.feats || { duelsWon: 0, commissionsDone: 0 };
+  champion.feats = champion.feats || { duelsWon: 0, commissionsDone: 0, nemesisKilled: 0 };
   champion.feats.duelsWon += 2;
 
   if (champSect) {
-    champSect.resources.reputation += 90;
+    champSect.resources.reputation += 65;
     champSect.resources.silver += 280;
     champSect.resources.pills = (champSect.resources.pills || 0) + 2;
-    champSect.historyScore += 60;
 
     const ms = ensureSectMilestones(champSect);
     ms.majorFeats += 1;
@@ -584,11 +605,13 @@ export function runTournament(state, options = {}) {
       ms.peakRankAchieved = champion.realm.rankIndex;
       ms.peakAchievedYear = year;
     }
+    syncHistoryScore(state, champSect);
   }
   if (runnerUpSect) {
-    runnerUpSect.resources.reputation += 40;
+    runnerUpSect.resources.reputation += 28;
     runnerUpSect.resources.silver += 120;
     runnerUpSect.resources.pills = (runnerUpSect.resources.pills || 0) + 1;
+    syncHistoryScore(state, runnerUpSect);
   }
 
   const record = {
@@ -830,7 +853,7 @@ function advanceActiveCrisis(state, events) {
 }
 
 // =========================================================
-// 5. 플레이어 위기 개입 행동 (출전 편성 teamAPlan 연동)
+// 5. 플레이어 위기 개입 행동 (출전 편성 teamAPlan · 합격진 연동)
 // =========================================================
 export function resolveCrisisAction(state, actionType, options = {}) {
   ensureCrisisState(state);
@@ -842,6 +865,9 @@ export function resolveCrisisAction(state, actionType, options = {}) {
   }
   if (crisis.actedThisTurn) {
     return { ok: false, reason: "이번 분기에는 이미 위기 대응 행동을 수행했습니다." };
+  }
+  if (playerSect.seclusionLock && actionType !== "fortify") {
+    return { ok: false, reason: "문파 봉문(封門) 중에는 전선에 파견하거나 지원할 수 없습니다. 봉문을 해제하거나 수성만 정비하세요." };
   }
 
   const year = state.meta.worldYear;
@@ -861,7 +887,8 @@ export function resolveCrisisAction(state, actionType, options = {}) {
 
     playerSect.resources.silver -= silverCost;
     playerSect.resources.pills = Math.max(0, (playerSect.resources.pills || 0) - pillCost);
-    playerSect.resources.reputation += 18 + crisis.stage * 8;
+    playerSect.resources.reputation += 12 + crisis.stage * 5;
+    syncHistoryScore(state, playerSect);
 
     const threatDrop = 14 + crisis.stage * 2;
     crisis.threat = clamp(crisis.threat - threatDrop, 0, 100);
@@ -970,11 +997,11 @@ export function resolveCrisisAction(state, actionType, options = {}) {
     // 1~2단계 선봉 단기 결전
     const slot0 = Array.isArray(options.teamAPlan) && options.teamAPlan.length > 0 ? options.teamAPlan[0] : null;
     let fighter = slot0?.charId ? state.characters?.[slot0.charId] : null;
-    if (!fighter || fighter.sectId !== playerSect.id || fighter.status !== "active") {
+    if (!fighter || fighter.sectId !== playerSect.id || fighter.status !== "active" || fighter.crippled) {
       const playerRoster = Array.isArray(options.charIds) && options.charIds.length > 0
         ? options.charIds
             .map((id) => state.characters?.[id])
-            .filter((c) => c && c.sectId === playerSect.id && c.status === "active")
+            .filter((c) => c && c.sectId === playerSect.id && c.status === "active" && !c.crippled)
         : getActiveMembers(state, playerSect.id).sort(
             (a, b) => calculateCombatPower(state, b).total - calculateCombatPower(state, a).total
           );
@@ -983,7 +1010,7 @@ export function resolveCrisisAction(state, actionType, options = {}) {
 
     if (!fighter) {
       crisis.actedThisTurn = false;
-      return { ok: false, reason: "파견할 수 있는 활동 제자가 없습니다." };
+      return { ok: false, reason: "파견할 수 있는 건강한 활동 제자가 없습니다." };
     }
 
     const enemyIdx = crisis.stage === 1 ? Math.min(enemyMembers.length - 1, 2) : Math.min(enemyMembers.length - 1, 1);
@@ -1002,7 +1029,8 @@ export function resolveCrisisAction(state, actionType, options = {}) {
     crisis.playerContribution += won ? 35 : 10;
 
     if (won) {
-      playerSect.resources.reputation += 25 + crisis.stage * 10;
+      playerSect.resources.reputation += 18 + crisis.stage * 6;
+      syncHistoryScore(state, playerSect);
     }
 
     const log = pushEvent(state, null, {
@@ -1028,7 +1056,7 @@ export function resolveCrisisAction(state, actionType, options = {}) {
 }
 
 // =========================================================
-// 6. 위기 종결 정산
+// 6. 위기 종결 정산 (새 역사 점수 동기화)
 // =========================================================
 function concludeCrisis(state, victory, reason, events) {
   const crisis = state.world.activeCrisis;
@@ -1049,20 +1077,20 @@ function concludeCrisis(state, victory, reason, events) {
   if (victory) {
     if (playerSect) {
       const contribScale = clamp(crisis.playerContribution / 50, 0.3, 2.0);
-      const repReward = Math.round(80 * contribScale);
+      const repReward = Math.round(55 * contribScale);
       const silverReward = Math.round(220 * contribScale);
       const pillReward = Math.max(1, Math.round(2 * contribScale));
 
       playerSect.resources.reputation += repReward;
       playerSect.resources.silver += silverReward;
       playerSect.resources.pills = (playerSect.resources.pills || 0) + pillReward;
-      playerSect.historyScore += Math.round(50 * contribScale);
 
       if (crisis.playerContribution >= 30) {
         const ms = ensureSectMilestones(playerSect);
         ms.majorFeats += 1;
         playerFeatEarned = true;
       }
+      syncHistoryScore(state, playerSect);
     }
 
     const leadAllyId = (crisis.allySectIds || []).find((id) => id !== playerSect?.id);
@@ -1070,14 +1098,16 @@ function concludeCrisis(state, victory, reason, events) {
     if (leadAlly && leadAlly.status === "active") {
       const allyMs = ensureSectMilestones(leadAlly);
       allyMs.majorFeats += 1;
+      syncHistoryScore(state, leadAlly);
     }
 
     if (antagonist) {
       antagonist.resources.silver = Math.max(0, Math.floor(antagonist.resources.silver * 0.4));
-      antagonist.resources.reputation = Math.max(0, antagonist.resources.reputation - 80);
+      antagonist.resources.reputation = Math.max(0, antagonist.resources.reputation - 60);
       if (!isAntagonistSupreme) {
         antagonist.tier = Math.max(1, antagonist.tier - 1);
       }
+      syncHistoryScore(state, antagonist);
     }
   } else {
     for (const reg of Object.values(state.world.regions || {})) {
@@ -1085,11 +1115,12 @@ function concludeCrisis(state, victory, reason, events) {
     }
 
     if (playerSect) {
-      const penaltyMult = crisis.fortified ? 0.3 : 1.0;
+      const penaltyMult = crisis.fortified || playerSect.seclusionLock ? 0.3 : 1.0;
       const silverLoss = Math.round((playerSect.resources.silver || 0) * 0.28 * penaltyMult);
-      const repLoss = Math.round(55 * penaltyMult);
+      const repLoss = Math.round(40 * penaltyMult);
       playerSect.resources.silver = Math.max(0, (playerSect.resources.silver || 0) - silverLoss);
       playerSect.resources.reputation = Math.max(0, (playerSect.resources.reputation || 0) - repLoss);
+      syncHistoryScore(state, playerSect);
     }
 
     const weakVictim = getActiveSects(state)
@@ -1101,8 +1132,10 @@ function concludeCrisis(state, victory, reason, events) {
     }
 
     if (antagonist) {
-      antagonist.resources.reputation += 100;
-      antagonist.historyScore += 70;
+      antagonist.resources.reputation += 75;
+      const aMs = ensureSectMilestones(antagonist);
+      aMs.majorFeats += 1;
+      syncHistoryScore(state, antagonist);
     }
   }
 
@@ -1137,7 +1170,7 @@ function concludeCrisis(state, victory, reason, events) {
 }
 
 // =========================================================
-// 7. 적대 교단 생성 · 보스 로스터 (v4 스키마) · 위기 요약(정찰 포함)
+// 7. 적대 교단 생성 · 보스 로스터 (v5 스키마 · 금기 마공) · 위기 요약
 // =========================================================
 function pickFrontierRegionId(state) {
   const entries = Object.entries(state.world.regions || {});
@@ -1172,19 +1205,30 @@ function spawnAntagonistCult(state) {
     element: "음",
     rankIndex: artRank,
     integrity: "intact",
+    isForbidden: true,
+    forbiddenType: "blood",
+    discoveredByWorld: true,
     originSectId: sectId,
     creatorId: leaderId,
     createdYear: year,
-    evolution: { parentArtId: null, generation: 2, keywords: ["패도", "이단", "도법"], schismDoctrine: null },
+    evolution: { parentArtId: null, generation: 2, keywords: ["혈공", "패", "도법"], schismDoctrine: null },
     combat: {
-      powerCoef: Number((1.12 + artRank * 0.14).toFixed(2)),
+      powerCoef: Number((1.14 + artRank * 0.14).toFixed(2)),
       qiCost: 16,
       counterTags: [...preset.counterTags],
       weakTags: [...preset.weakTags]
     },
     lore: {
-      summary: `${cn.demonicCultName}이(가) 변방에서 정립한 극패의 비전 절학.`,
-      moves: ["제1식 · 암류", "제2식 · 단절", "제3식 · 파멸"]
+      summary: `${cn.demonicCultName}이(가) 변방에서 정립한 금기 혈공 절학.`,
+      moves: generateArtMoves({
+        artName: cn.demonicArtName,
+        category: "도법",
+        styleTag: "패",
+        element: "음",
+        isForbidden: true,
+        forbiddenType: "blood",
+        count: 3
+      })
     },
     enlightenmentNotes: []
   };
@@ -1205,6 +1249,11 @@ function spawnAntagonistCult(state) {
     vassalIds: [],
     pacts: {},
     relicIds: [],
+    ownedGearIds: [],
+    positions: { enforcer: null, instructor: null, librarian: null, steward: null },
+    seclusionLock: null,
+    publicEnemy: false,
+    courtFavor: -40,
     nextJoinOrder: 2,
     commissionsDoneThisTurn: 0,
     schismDoctrine: null,
@@ -1219,10 +1268,10 @@ function spawnAntagonistCult(state) {
       geniusFastTrackUntil: 0,
       lowActivityYears: 0
     },
-    historyScore: 220 + eraIndex * 60,
+    historyScore: 0,
     leaderId,
     aiProfile: "패권형",
-    resources: { silver: 750, pills: 2, elixirs: 0, herbs: 3, intel: 0, reputation: 180 },
+    resources: { silver: 750, pills: 2, elixirs: 0, herbs: 3, intel: 0, reputation: 150 },
     facilities: { trainingGround: 3, library: 2, apothecary: 1, escortAgency: 1 },
     ownedArtIds: [artId],
     relations: {}
@@ -1238,6 +1287,7 @@ function spawnAntagonistCult(state) {
     origin: "이단구도",
     role: "교주",
     status: "active",
+    crippled: false,
     recruitType: "founder",
     absGen: 0,
     joinOrder: 1,
@@ -1249,12 +1299,15 @@ function spawnAntagonistCult(state) {
     constitution: rollConstitution({ chance: 0.20 }),
     fortune: 68,
     ambition: 98,
+    innerDemon: 35,
+    winStreak: 0,
+    gearIds: [],
     timeline: { birthYear: year - 38, joinYear: year, deathYear: null },
     family: { parentIds: [], childrenIds: [] },
     realm: { rankIndex: bossRank, exp: 30, bottleneck: false, bottleneckTurns: 0, seclusionBonus: 0, limitBreakCount: 0 },
     stats: { physique: 82, insight: 84, mind: 72, hp: leaderHp, maxHp: leaderHp },
     agingDecay: 0,
-    feats: { duelsWon: 0, commissionsDone: 0 },
+    feats: { duelsWon: 0, commissionsDone: 0, nemesisKilled: 0 },
     traits: ["극단주의", "패도"],
     learnedArts: { [artId]: { mastery: 85, equipped: true, awakened: false } },
     primaryArtId: artId,
@@ -1264,6 +1317,7 @@ function spawnAntagonistCult(state) {
   };
 
   ensureCrisisBossRoster(state, state.sects[sectId], 3);
+  syncHistoryScore(state, state.sects[sectId]);
   return state.sects[sectId];
 }
 
@@ -1299,6 +1353,7 @@ function ensureCrisisBossRoster(state, sect, minCount) {
       origin: "위기정예",
       role: "장로",
       status: "active",
+      crippled: false,
       recruitType: "disciple",
       absGen: baseGen,
       joinOrder,
@@ -1310,12 +1365,15 @@ function ensureCrisisBossRoster(state, sect, minCount) {
       constitution: null,
       fortune: 52,
       ambition: 80,
+      innerDemon: sect.alignment === "마교" ? 22 : 0,
+      winStreak: 0,
+      gearIds: [],
       timeline: { birthYear: year - (26 + i * 4), joinYear: year, deathYear: null },
       family: { parentIds: [], childrenIds: [] },
       realm: { rankIndex: rank, exp: 20, bottleneck: false, bottleneckTurns: 0, seclusionBonus: 0, limitBreakCount: 0 },
       stats: { physique: 70 + i * 3, insight: 70, mind: 65, hp: maxHp, maxHp },
       agingDecay: 0,
-      feats: { duelsWon: 0, commissionsDone: 0 },
+      feats: { duelsWon: 0, commissionsDone: 0, nemesisKilled: 0 },
       traits: ["호전적"],
       learnedArts: artId ? { [artId]: { mastery: 65, equipped: true, awakened: false } } : {},
       primaryArtId: artId,
